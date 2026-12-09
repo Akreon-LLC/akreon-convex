@@ -19,7 +19,7 @@ namespace convex {
  * lhs == rhs... affine equality row lhs - rhs = 0
  */
 template <InequalityType IType, AtomLike LHS, typename RHS>
-struct Inequality {
+struct [[nodiscard("Use the returned constraint")]] Inequality {
   /// @brief extract alias & types from base
   using Meta = atom_meta_t<LHS>;
   using Domain = meta_dom_t<Meta>;

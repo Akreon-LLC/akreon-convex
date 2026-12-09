@@ -33,7 +33,8 @@ template <linalg::VectorContainer Var, linalg::VectorContainer ConeVar,
           linalg::VectorContainer NuVar,
           typename CanonicalTraceT = EmptyCanonicalTrace,
           typename SolverTraceT = EmptySolverTrace>
-struct PrimalDualResult {
+struct [[nodiscard("Check the solver status before using the solution")]]
+PrimalDualResult {
   using Scalar = linalg::vector_element_t<Var>;
   using CanonicalTrace = CanonicalTraceT;
   using SolverTrace = SolverTraceT;

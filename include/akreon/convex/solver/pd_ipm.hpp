@@ -137,7 +137,10 @@ struct PrimalDualIPM {
    *
    * @param prob (ConvexProblem)
    */
-  constexpr explicit PrimalDualIPM(const Problem& prob) { solve(prob); }
+  [[nodiscard("Check the solver status before using the solution")]]
+  constexpr explicit PrimalDualIPM(const Problem& prob) {
+    solve(prob);
+  }
 
   /**
    * @brief CTOR
@@ -145,6 +148,7 @@ struct PrimalDualIPM {
    * @param prob (ConvexProblem)
    * @param config (PrimalDualIPMConfig)
    */
+  [[nodiscard("Check the solver status before using the solution")]]
   constexpr explicit PrimalDualIPM(
       const Problem& prob, const config::PrimalDualIPMConfig<T>& config_in)
       : config(config_in) {
@@ -157,6 +161,7 @@ struct PrimalDualIPM {
    * @param prob (ConvexProblem)
    * @param iterate (PrimalDualIterate)
    */
+  [[nodiscard("Check the solver status before using the solution")]]
   constexpr explicit PrimalDualIPM(
       const Problem& prob,
       const PrimalDualIterate<Var, ConeVar, NuVar>& iterate) {
@@ -171,6 +176,7 @@ struct PrimalDualIPM {
    * @param iterate (PrimalDualIterate)
    * @param config (PrimalDualIPMConfig)
    */
+  [[nodiscard("Check the solver status before using the solution")]]
   constexpr explicit PrimalDualIPM(
       const Problem& prob,
       const PrimalDualIterate<Var, ConeVar, NuVar>& iterate,

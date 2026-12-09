@@ -39,7 +39,7 @@ constexpr auto make_problem(const Var& x) {
  * feasible: c^T z = <c_x, x> s.t. { x | exists z, F z + g = x }
  */
 template <conic::BuilderLike Builder, StageType Stage>
-struct ConvexProblem {
+struct [[nodiscard("Use the returned optimization problem")]] ConvexProblem {
   /// @brief alias for scalar type
   using T = linalg::space_type_t<conic::builder_dom_t<Builder>>;
 
