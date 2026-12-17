@@ -42,6 +42,10 @@ Please abide by the checked-in
 [clang-format](https://clang.llvm.org/docs/ClangFormatStyleOptions.html)
 configuration in this repo.
 
+Declare each C++ variable and data member on its own line. Give each
+nontrivial member a concise Doxygen comment describing its purpose or
+invariant, including any conditions on how a flag is interpreted.
+
 Follow the [C++ return-value guidance](CONTRIBUTING.md#c-return-values)
 when adding or changing public APIs.
 

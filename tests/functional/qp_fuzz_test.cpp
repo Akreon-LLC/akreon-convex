@@ -35,6 +35,7 @@ bool run_qp_trial(std::mt19937& rng) {
   const auto config = make_fuzz_config();
   const PrimalDualIPM solver(prob, config);
   const auto& res = solver.res;
+  if (!valid_solution(prob, config, res)) return false;
   if (res.tag != SolverResult::OPTIMAL || res.stalled) return false;
 
   if (!all_nonnegative<N>(res.iterate.z, TOL)) return false;

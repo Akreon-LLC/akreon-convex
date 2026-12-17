@@ -617,6 +617,11 @@ TEST_CASE("Convex Problem Formation", "[convex_problem]") {
     constexpr auto norm =
         Norm<NormMeta<Dom, Codom>, decltype(var), L2<Vectord<3>>>(var);
     constexpr auto prob2 = prob.minimize(norm);
+    STATIC_REQUIRE(
+        convex::newton::analyze_primal_sparsity(
+            prob2.constraint_map().linear_part(), prob2.constraint_cones())
+            .storage_layout() ==
+        convex::newton::StorageLayout::packed_symmetric);
     STATIC_REQUIRE(is_problem_set_v<decltype(prob2)>);
     STATIC_REQUIRE(prob2.validate());
     STATIC_REQUIRE(prob2.linear_objective() == Vectord<4>{0.0, 0.0, 0.0, 1.0});
@@ -1034,6 +1039,18 @@ TEST_CASE("Lifted emissions preserve shared columns across nested sum terms",
       make_problem(x)
           .in_set(Hyperplane(Vectord<2>{1.0, -1.0}, 0.0, x))
           .minimize(Sum(Square(x(1)), nested, nested));
+  constexpr auto components =
+      convex::newton::analyze_primal_sparsity(
+          problem.constraint_map().linear_part(), problem.constraint_cones())
+          .component;
+  STATIC_REQUIRE(problem.newton_storage().primal ==
+                 convex::newton::StorageLayout::packed_symmetric);
+  STATIC_REQUIRE(problem.newton_storage().schur ==
+                 convex::newton::StorageLayout::diagonal);
+  STATIC_REQUIRE(components[0] == components[4]);
+  STATIC_REQUIRE(components[0] == components[6]);
+  STATIC_REQUIRE(components[1] == components[2]);
+  STATIC_REQUIRE(components[0] != components[1]);
   // One sibling auxiliary followed by two separate square/exp chains.
   STATIC_REQUIRE(problem.validate());
   STATIC_REQUIRE(mat_cols_v<decltype(problem.constraint_map().linear_part())> ==

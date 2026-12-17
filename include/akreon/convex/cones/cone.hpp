@@ -251,6 +251,52 @@ struct Cone {
     return self().scaled_affine_correction_impl(x, P, px, py);
   }
 
+  /**
+   * @brief Solve @f$\lambda \circ v = b@f$ in cone coordinates.
+   *
+   * SOC uses an arrowhead factor with the time coordinate moved first.
+   * Other symmetric cones use the packed Jordan multiplication matrix.
+   * The orthant correction has its own componentwise implementation.
+   *
+   * @param lambda Scaled point defining the Jordan multiplication operator.
+   * @param rhs Right-hand side b in the original cone order.
+   * @return Solution in the same order and a numerical event. An invalid
+   * factor returns a zero vector and FACTORIZATION_FAILED.
+   */
+  constexpr auto solve_jordan(const Slack& lambda, const Slack& rhs) const {
+    if constexpr (std::same_as<Derived, SecondOrderCone<Slack>>) {
+      // SOC stores time last, Linalg stores the shared coordinate first.
+      linalg::ArrowheadMatrix<T, M - 1> jordan{};
+      Slack b{};
+      for (size_t i = 0; i < M; ++i) {
+        jordan.ref(i, i) = lambda(M - 1);
+        if (i) jordan.ref(i, 0) = lambda(i - 1);
+        b(i) = rhs(i ? i - 1 : M - 1);
+      }
+      const linalg::LDL factor(jordan);
+      if (!factor.is_valid())
+        return std::tuple(Slack{},
+                          linalg::NumericalEvent::FACTORIZATION_FAILED);
+      const auto [v, event] = factor.solve(b);
+      Slack result{};
+      for (size_t i = 0; i < M; ++i) result(i) = v((i + 1) % M);
+      return std::tuple(result, event);
+    } else {
+      linalg::PackedSymmetricMatrix<T, M> jordan{};
+      for (size_t j = 0; j < M; ++j) {
+        Slack basis{};
+        basis(j) = T(1);
+        const auto column = circ(lambda, basis);
+        for (size_t i = j; i < M; ++i) jordan.ref(i, j) = column(i);
+      }
+      const linalg::LDL factor(jordan);
+      if (!factor.is_valid())
+        return std::tuple(Slack{},
+                          linalg::NumericalEvent::FACTORIZATION_FAILED);
+      return factor.solve(rhs);
+    }
+  }
+
   /// Common symmetric-cone implementation using Jordan operations.
   template <typename Scaling>
   constexpr auto scaled_affine_correction_impl(const Slack& x, const Scaling& P,
@@ -265,15 +311,8 @@ struct Cone {
     const auto W_inv = Scaling(root);
     const auto W = Scaling(inv_root);
     const auto lambda = W_inv.apply(x);
-    HessianMat jordan{};
-    for (std::size_t j = 0; j < M; ++j) {
-      Slack basis{};
-      basis(j) = T(1);
-      const auto column = circ(lambda, basis);
-      for (std::size_t i = 0; i < M; ++i) jordan(i, j) = column(i);
-    }
-    const auto [correction, event] =
-        linalg::LDL(jordan).solve(circ(W_inv.apply(px), W.apply(py)));
+    const auto rhs = circ(W_inv.apply(px), W.apply(py));
+    const auto [correction, event] = solve_jordan(lambda, rhs);
     if (linalg::is_fatal_event(event)) return std::tuple(Slack{}, event);
     return std::tuple(W_inv.apply(correction), event);
   }

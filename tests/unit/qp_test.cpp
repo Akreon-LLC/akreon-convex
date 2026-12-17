@@ -43,6 +43,11 @@ TEST_CASE("Equivalent L2 ball formulations canonicalize and solve",
     constexpr Vectord<2> weights{1.0, 1.0};
     constexpr auto cx = WeightedSum<Space>()(weights, x);
     constexpr auto prob_min = prob_constr.minimize(cx);
+    STATIC_REQUIRE(convex::newton::analyze_primal_sparsity(
+                       prob_min.constraint_map().linear_part(),
+                       prob_min.constraint_cones())
+                       .storage_layout() ==
+                   convex::newton::StorageLayout::packed_symmetric);
 
     STATIC_REQUIRE(is_problem_set_v<decltype(prob_min)>);
     STATIC_REQUIRE(
@@ -191,6 +196,10 @@ TEST_CASE("Square objective solves with inequality and equality constraints",
   STATIC_REQUIRE(
       std::tuple_size<decltype(prob_min.constraint_cones())>::value == 2);
 
+  STATIC_REQUIRE(
+      convex::newton::analyze_primal_sparsity(
+          prob_min.constraint_map().linear_part(), prob_min.constraint_cones())
+          .storage_layout() == convex::newton::StorageLayout::arrowhead);
   constexpr mat_traits<Matrixd<4, 3>> F_mat;
   constexpr auto F_exp = F_mat(1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0,
                                -inv_sqrt2, 0.0, 0.0, inv_sqrt2);
@@ -668,4 +677,28 @@ TEST_CASE("Corrector centers a product cone with a shared gap", "[qp_test]") {
   // <x,y>/nu=47/4. SOC's Jordan trace contributes twice its Euclidean dot.
   REQUIRE(all_equal(rhs, Vec{2.875, -2.0625, 0.0, 0.0, 5.0 / 6}, 1e-9));
   REQUIRE(all_equal(step.py, Vec{}, 1e-9));
+}
+
+TEST_CASE("Separable squares keep independent auxiliary coordinates") {
+  constexpr auto x = Variable<VarMeta<Matrixd<1, 2>>>();
+  constexpr auto p = make_problem(x).minimize(Sum(Square(x(0)), Square(x(1))));
+  constexpr auto c = convex::newton::analyze_primal_sparsity(
+                         p.constraint_map().linear_part(), p.constraint_cones())
+                         .component;
+  STATIC_REQUIRE(c[0] == c[2]);
+  STATIC_REQUIRE(c[1] == c[3]);
+  STATIC_REQUIRE(c[0] != c[1]);
+}
+
+TEST_CASE("Neighboring square penalties share the middle variable") {
+  using Space = Matrixd<1, 3>;
+  constexpr auto x = Variable<VarMeta<Space>>();
+  constexpr auto left = WeightedSum<Space>()(Vectord<3>{1., -1., 0.}, x);
+  constexpr auto right = WeightedSum<Space>()(Vectord<3>{0., 1., -1.}, x);
+  constexpr auto p = make_problem(x).minimize(Sum(Square(left), Square(right)));
+  constexpr auto sparsity = convex::newton::analyze_primal_sparsity(
+      p.constraint_map().linear_part(), p.constraint_cones());
+  STATIC_REQUIRE(sparsity.component[0] == sparsity.component[2]);
+  STATIC_REQUIRE(sparsity.storage_layout() ==
+                 convex::newton::StorageLayout::packed_symmetric);
 }

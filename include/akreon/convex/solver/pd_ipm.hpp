@@ -9,20 +9,20 @@
 #include "akreon/convex/solver_traits.hpp"
 #include "equality_coupling.hpp"
 #include "newton_step.hpp"
+#include "newton_system.hpp"
 #include "pd_info.hpp"
 #include "pd_ipm_result.hpp"
 #include "pred_corr.hpp"
 #include "residual_state.hpp"
 
 namespace convex {
-
 /**
  * @brief mu - normalized duality gap
  *
- * <x, s> / nu
+ * <x, y> / nu
  *
  * @param x in K
- * @param s in K^*
+ * @param y in K^*
  * @param nu sum of barrier param across cones
  *
  * @return mu
@@ -55,7 +55,8 @@ constexpr auto regularize(
   constexpr std::size_t EqRows = linalg::mat_rows_v<EqMat>;
   constexpr std::size_t EqCols = linalg::mat_cols_v<EqMat>;
 
-  const auto d = get_diag(M);
+  linalg::Vector<T, N> d{};
+  for (size_t i = 0; i < N; ++i) d(i) = M(i, i);
   T s{0};
   for (const auto& x : d) s = std::max(s, linalg::constexpr_abs(x));
 
@@ -80,7 +81,8 @@ constexpr auto regularize(
       if (eq_active && linalg::constexpr_abs(d(j)) < eq_delta) bump = eq_delta;
     }
 
-    M(j, j) += bump;
+    if constexpr (linalg::SymmetricMatrixContainer<Mat>) M.ref(j, j) += bump;
+    else M(j, j) += bump;
   }
 
   return M;
@@ -98,6 +100,8 @@ struct PrimalDualIPM {
   using ConeMat = affine::affine_mat_t<ConeMap>;
   using EqMap = decltype(std::declval<const Problem&>().equality_map());
   using EqMat = affine::affine_mat_t<EqMap>;
+  /// Type of the matrix right-hand side Aᵀ in equality elimination.
+  using EqTranspose = decltype(linalg::transpose(std::declval<EqMat>()));
   using CanonicalTrace =
       decltype(std::declval<const Problem&>().canonical_trace());
   using T = linalg::space_type_t<DecVar>;
@@ -111,7 +115,7 @@ struct PrimalDualIPM {
   static constexpr std::size_t EqRows = linalg::mat_rows_v<EqMat>;
   using NuVar = linalg::Vector<T, EqRows>;
 
-  /// @brief useful types for PD-IPM
+  /// Square matrix in canonical decision coordinates.
   using BlockMat = linalg::Matrix<T, N, N>;
   using Var = linalg::Vector<T, N>;
   using ConeVar = linalg::Vector<T, M>;
@@ -146,7 +150,7 @@ struct PrimalDualIPM {
    * @brief CTOR
    *
    * @param prob (ConvexProblem)
-   * @param config (PrimalDualIPMConfig)
+   * @param config_in Solver tolerances and iteration limits.
    */
   [[nodiscard("Check the solver status before using the solution")]]
   constexpr explicit PrimalDualIPM(
@@ -174,7 +178,7 @@ struct PrimalDualIPM {
    *
    * @param prob (ConvexProblem)
    * @param iterate (PrimalDualIterate)
-   * @param config (PrimalDualIPMConfig)
+   * @param config_in Solver tolerances and iteration limits.
    */
   [[nodiscard("Check the solver status before using the solution")]]
   constexpr explicit PrimalDualIPM(
@@ -198,12 +202,15 @@ struct PrimalDualIPM {
 
 private:
   /**
-   * @brief solve
+   * @brief Solve the canonical problem and store the outcome in res.
    *
-   * @param prob (ConvexProblem)
-   * @param warm_start (bool)
+   * Select layouts once per solve and rebuild numerical factors at each
+   * iteration. A fatal cone event stops assembly before regularization or
+   * factorization and sets res.stalled with the original event in res.event.
    *
-   * @return result
+   * @param prob Finalized convex problem.
+   * @param warm_start Reuse the supplied iterate, reseeding cone blocks
+   * whose primal or dual point fails its membership check.
    */
   constexpr void solve(const Problem& prob, bool warm_start = false) {
     const auto c = prob.linear_objective();
@@ -217,6 +224,11 @@ private:
     AK_ASSERT(prob.validate() && "submitted problem is not valid!");
     if (!prob.validate()) return;
 
+    const auto [primal_layout, schur_layout] = [&] {
+      if constexpr (newton::HasNewtonStorage<Problem>)
+        return prob.newton_storage();
+      else return newton::analyze_storage(F, K, A);
+    }();
     auto& z = res.iterate.z;
     auto& x = res.iterate.x;
     auto& y = res.iterate.y;
@@ -240,16 +252,23 @@ private:
 #endif
 
       /// (dakre) 1 - accumulate and factor block
-      const auto [M_blk, block_event] =
-          accumulate_block(BlockMat{}, F, K, x, y);
-      if (linalg::is_fatal_event(block_event)) {
-        res.event = block_event;
+      linalg::NumericalEvent block_event{};
+      const auto primal = newton::NewtonFactor<T, N>::try_build(
+          primal_layout, config.schur, [&](auto& m) {
+            block_event = accumulate_block(m, F, K, x, y);
+            if (linalg::is_fatal_event(block_event)) return false;
+            m = regularize(m, A, config.reg);
+            return true;
+          });
+      if (!primal || !primal->is_valid()) {
+        res.event = !primal ? block_event
+                            : linalg::NumericalEvent::FACTORIZATION_FAILED;
         res.stalled = true;
         return;
       }
-      const auto M_ldl =
-          linalg::LDL(regularize(M_blk, A, config.reg), config.schur);
-      const auto [eq_opt, coupling_event] = make_equality_coupling(M_ldl, A);
+      const auto& M_ldl = *primal;
+      const auto [eq_opt, coupling_event] =
+          make_equality_coupling(M_ldl, A, schur_layout);
       if (linalg::is_fatal_event(coupling_event) || !eq_opt.has_value()) {
         res.event = coupling_event;
         res.stalled = true;
@@ -362,20 +381,19 @@ private:
    *
    * where M = sum(F_i^T H_i F_i)
    *
-   * @param M Block matrix
+   * @param[in,out] M_blk Primal Newton matrix updated in place
    * @param F mapping from R^n -> conic space
    * @param K cartesian product of cones
    * @param x in K
    * @param y in K^*
    *
-   * @return (S, nu)
+   * @return The first fatal cone scaling event, or NONE on completion.
+   * Discard the partially assembled matrix on failure.
    */
   template <std::size_t idx = 0, std::size_t Start = 0>
-  constexpr auto accumulate_block(BlockMat&& M_blk, const ConeMat& F,
-                                  const auto& K, const ConeVar& x,
-                                  const ConeVar& y) const {
-    if constexpr (idx >= NumCones)
-      return std::tuple(std::move(M_blk), linalg::NumericalEvent::NONE);
+  constexpr auto accumulate_block(auto& M_blk, const ConeMat& F, const auto& K,
+                                  const ConeVar& x, const ConeVar& y) const {
+    if constexpr (idx >= NumCones) return linalg::NumericalEvent::NONE;
     else {
       const auto Ki = std::get<idx>(K);
       using Slack = conic::cone_slack_t<decltype(Ki)>;
@@ -390,14 +408,10 @@ private:
         xk(j) = x(i), yk(j) = y(i);
 
       const auto [P, event] = Ki.H(xk, yk);
-      if (linalg::is_fatal_event(event))
-        return std::tuple(std::move(M_blk), event);
+      if (linalg::is_fatal_event(event)) return event;
 
-      const auto F_blk = linalg::get_block<Start, End, 0, N>(F);
-      const auto Mi = linalg::transpose(F_blk) * P.apply(F_blk);
-      M_blk = M_blk + Mi;
-
-      return accumulate_block<idx + 1, End>(std::move(M_blk), F, K, x, y);
+      newton::add_cone<Start, End>(M_blk, F, P);
+      return accumulate_block<idx + 1, End>(M_blk, F, K, x, y);
     }
   }
 
@@ -534,7 +548,7 @@ private:
    * @param pz (newton step in z)
    * @param pnu (newton step in nu)
    * @param px (newton step in x)
-   * @param pz (newton step in y)
+   * @param py (newton step in y)
    * @param z in R^n
    * @param nu in EQ dim
    * @param x in K
@@ -675,15 +689,17 @@ private:
   }
 
   /**
-   * @brief build equality-coupling object
+   * @brief Prepare equality elimination for the predictor and corrector.
    *
-   * @param M_ldl (LDL^T(M))
-   * @param A (equality map)
-   *
-   * @return equality coupling, event
+   * @param M_ldl Valid factor of the regularized primal block.
+   * @param A Linear equality map.
+   * @param layout Schur storage for two or more equalities.
+   * @return Optional coupling and numerical event. A failed solve or invalid
+   * Schur factor leaves the optional empty.
    */
-  constexpr auto make_equality_coupling(const auto& M_ldl,
-                                        const EqMat& A) const {
+  constexpr auto make_equality_coupling(
+      const newton::MatrixFactor<EqTranspose> auto& M_ldl, const EqMat& A,
+      newton::StorageLayout layout) const {
     const auto& schur_config = config.schur;
 
     if constexpr (EqRows == 0) {
@@ -698,7 +714,7 @@ private:
 
       const auto S = A * M_inv_AT;
 
-      if (S(0, 0) < schur_config.tol)
+      if (!std::isfinite(S(0, 0)) || S(0, 0) <= 0 || S(0, 0) < schur_config.tol)
         return std::tuple(std::optional<Coupling>{},
                           linalg::NumericalEvent::FACTORIZATION_FAILED);
 
@@ -706,18 +722,21 @@ private:
                         linalg::NumericalEvent::NONE);
     } else {
       const auto [M_inv_AT, event] = M_ldl.apply(linalg::transpose(A));
-      using SchurFactor = decltype(linalg::LDL(A * M_inv_AT));
+      using SchurFactor = newton::NewtonFactor<T, EqRows>;
       using Coupling = SchurEqualityCoupling<EqMat, SchurFactor, Var, NuVar>;
       if (linalg::is_fatal_event(event))
         return std::tuple(std::optional<Coupling>{}, event);
 
-      const auto S = A * M_inv_AT;
-      const auto S_ldl = linalg::LDL(S, schur_config);
-      if (!S_ldl.is_valid())
+      const auto S_ldl =
+          SchurFactor::try_build(layout, schur_config, [&](auto& m) {
+            newton::add_product(m, A, M_inv_AT);
+            return true;
+          });
+      if (!S_ldl || !S_ldl->is_valid())
         return std::tuple(std::optional<Coupling>{},
                           linalg::NumericalEvent::FACTORIZATION_FAILED);
 
-      return std::tuple(std::optional<Coupling>{Coupling(A, S_ldl)},
+      return std::tuple(std::optional<Coupling>{Coupling(A, *S_ldl)},
                         linalg::NumericalEvent::NONE);
     }
   }

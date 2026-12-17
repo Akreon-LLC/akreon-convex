@@ -21,6 +21,75 @@ namespace functional_test {
 constexpr std::size_t TRIALS = 100;
 constexpr double TOL = 1e-3;
 
+/// Check the final iterate against the canonical maps independently of
+/// Newton storage, including equality feasibility when the model has rows.
+bool valid_solution(const auto& prob, const auto& cfg, const auto& res) {
+  const auto& [z, x, y, nu] = res.iterate;
+  const auto f = prob.constraint_map();
+  const auto c = prob.linear_objective();
+  const auto rp = f(z) - x;
+  auto rd = transpose(f.linear_part()) * y - c;
+  // Check both sides of each cone before testing the aggregate gap.
+  size_t offset = 0;
+  double degree = 0;
+  auto feasible = [&]<class C>(const C& cone) {
+    conic::cone_slack_t<C> primal{}, dual{};
+    for (size_t i = 0; i < vector_dim_v<decltype(primal)>; ++i, ++offset) {
+      primal(i) = x(offset);
+      dual(i) = y(offset);
+    }
+    degree += cone.nu();
+    return cone.in_cone(primal) && cone.in_dual_cone(dual);
+  };
+  if (!std::apply(
+          [&](const auto&... cones) { return (feasible(cones) && ...); },
+          prob.constraint_cones()))
+    return false;
+  auto norm = []<class V>(const V& v) { return L2<V>{}(v); };
+  if constexpr (vector_dim_v<decltype(nu)> > 0) {
+    const auto a = prob.equality_map();
+    rd = rd - transpose(a.linear_part()) * nu;
+    const auto req = a.translation() - a.linear_part() * z;
+    if (!(norm(req) <= cfg.primal_feas_tol && norm(req - res.req) <= 1e-10))
+      return false;
+  }
+  return !is_fatal_event(res.event) && res.mu >= 0 &&
+         res.mu <= cfg.duality_gap_tol &&
+         std::abs(res.mu - inner_product(x, y) / degree) <= 1e-10 &&
+         norm(rp) <= cfg.primal_feas_tol && norm(rd) <= cfg.dual_feas_tol &&
+         norm(rp - res.rp) <= 1e-10 && norm(rd - res.rd) <= 1e-10 &&
+         std::abs(res.convex_obj - inner_product(c, z)) <= 1e-10 &&
+         std::abs(res.dual_obj + inner_product(f.translation(), y)) <= 1e-10;
+}
+
+// Fixed-size box LPs with pairwise upper bounds. The edge endpoints
+// determine the exact support of the orthant Newton system.
+template <size_t N>
+auto coupled_lp(convex::newton::StorageLayout layout,
+                const Vector<double, N>& cost) {
+  static_assert(N >= 4 && N % 2 == 0);
+  using Space = Matrix<double, 1, N>;
+  using enum convex::newton::StorageLayout;
+  const auto x = Variable<VarMeta<Space>>();
+  Matrix<double, 3 * N - 1, N> a{};
+  Vector<double, 3 * N - 1> b{};
+  for (size_t i = 0; i < N; ++i) {
+    a(i, i) = -1;
+    a(N + i, i) = 1;
+    b(N + i) = 1;
+    if (i == 0) continue;
+    const size_t row = 2 * N + i - 1;
+    b(row) = 1.25;
+    a(row, i) = 1;
+    if (layout == tridiagonal || (layout == block_diagonal_2x2 && i % 2))
+      a(row, i - 1) = 1;
+    if (layout == arrowhead) a(row, 0) = 1;
+  }
+  return make_problem(x)
+      .in_set(Polyhedron(a, b, x))
+      .minimize(WeightedSum<Space>()(cost, x));
+}
+
 /// @brief aliases for fuzz tests
 template <std::size_t N>
 using SpaceT = Matrix<double, 1, N>;

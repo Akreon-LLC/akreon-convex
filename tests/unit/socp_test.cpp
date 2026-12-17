@@ -46,6 +46,11 @@ TEST_CASE(
 
   SECTION("Unconstrained SOCP") {
     constexpr auto prob_min = prob_init.minimize(half_square);
+    STATIC_REQUIRE(convex::newton::analyze_primal_sparsity(
+                       prob_min.constraint_map().linear_part(),
+                       prob_min.constraint_cones())
+                       .storage_layout() ==
+                   convex::newton::StorageLayout::packed_symmetric);
 
     STATIC_REQUIRE(is_problem_set_v<decltype(prob_min)>);
     STATIC_REQUIRE(prob_min.validate());

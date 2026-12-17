@@ -38,6 +38,11 @@ TEST_CASE("LP canonicalizes and solves polyhedron objectives", "[lp_test]") {
 
   SECTION("Min x0") {
     constexpr auto prob_min = prob_constr.minimize(x(0));
+    STATIC_REQUIRE(convex::newton::analyze_primal_sparsity(
+                       prob_min.constraint_map().linear_part(),
+                       prob_min.constraint_cones())
+                       .storage_layout() ==
+                   convex::newton::StorageLayout::packed_symmetric);
     STATIC_REQUIRE(is_problem_set_v<decltype(prob_min)>);
     STATIC_REQUIRE(
         std::tuple_size<decltype(prob_min.constraint_cones())>::value == 1);
@@ -245,6 +250,13 @@ TEST_CASE("LP solves intersected polyhedron and affine subspace constraints",
   STATIC_REQUIRE(prob_min.constraint_map().translation() == g_exp);
   STATIC_REQUIRE(all_equal(prob_min.equality_map().linear_part(),
                            make_identity<double, 2>()));
+  constexpr auto sparsity = convex::newton::analyze_primal_sparsity(
+      prob_min.constraint_map().linear_part(), prob_min.constraint_cones());
+  STATIC_REQUIRE(sparsity.storage_layout() ==
+                 convex::newton::StorageLayout::diagonal);
+  STATIC_REQUIRE(
+      sparsity.schur_storage_layout(prob_min.equality_map().linear_part()) ==
+      convex::newton::StorageLayout::diagonal);
   STATIC_REQUIRE(prob_min.equality_map().translation() == Vectord<2>{0.0, 1.0});
   STATIC_REQUIRE(prob_min.linear_objective() == c);
 
@@ -674,4 +686,56 @@ TEST_CASE("LP warm start reuses an iterate on a polyhedron", "[lp_test]") {
                  rel_tol);
   STATIC_REQUIRE(constexpr_abs(warm_res.iterate.z(1) - cold_res.iterate.z(1)) <
                  rel_tol);
+}
+
+TEST_CASE("Independent LP pairs stay block diagonal") {
+  using Space = Matrixd<1, 4>;
+  constexpr auto x = Variable<VarMeta<Space>>();
+  constexpr auto a = [] {
+    Matrixd<6, 4> m{};
+    for (size_t i = 0; i < 4; ++i) {
+      m(i, i) = -1;
+      m(4 + i / 2, i) = 1;
+    }
+    return m;
+  }();
+  constexpr auto p =
+      make_problem(x)
+          .in_set(Polyhedron(a, Vectord<6>{0., 0., 0., 0., 1., 2.}, x))
+          .minimize(WeightedSum<Space>()(Vectord<4>{-1., -2., -3., -1.}, x));
+  STATIC_REQUIRE(convex::newton::HasNewtonStorage<decltype(p)>);
+  constexpr auto storage = p.newton_storage();
+  STATIC_REQUIRE(storage.primal ==
+                 convex::newton::StorageLayout::block_diagonal_2x2);
+  STATIC_REQUIRE(storage.schur == convex::newton::StorageLayout::diagonal);
+  using Mutable = ConvexProblem<std::remove_const_t<decltype(p.builder)>,
+                                StageType::PROBLEM_SET>;
+  STATIC_REQUIRE_FALSE(convex::newton::HasNewtonStorage<Mutable>);
+  constexpr Mutable mutable_model(p.builder);
+  constexpr PrimalDualIPM fallback(mutable_model);
+  constexpr PrimalDualIPM solver(p);
+  STATIC_REQUIRE(fallback.res.tag == SolverResult::OPTIMAL);
+  STATIC_REQUIRE(fallback.res.iterate.z == solver.res.iterate.z);
+  STATIC_REQUIRE(solver.res.tag == SolverResult::OPTIMAL);
+  STATIC_REQUIRE(constexpr_abs(solver.res.convex_obj + 8.) < rel_tol);
+}
+
+TEST_CASE("Regularization preserves a direction constrained only by equality") {
+  using Space = Matrixd<1, 2>;
+  constexpr auto x = Variable<VarMeta<Space>>();
+  // Minimize x0 on [0, 1] with x1 fixed to 1. The cone gives x1 no curvature.
+  constexpr auto poly = Polyhedron(mat_traits<Matrixd<2, 2>>{}(-1., 0., 1., 0.),
+                                   Vectord<2>{0., 1.}, x);
+  constexpr auto eq = Hyperplane(Vectord<2>{0., 1.}, 1., x);
+  constexpr auto p =
+      make_problem(x).in_set(Intersection(poly, eq)).minimize(x(0));
+  PrimalDualIPMConfig<double> cfg{};
+  const auto r = PrimalDualIPM(p, cfg).res;
+  REQUIRE(r.tag == SolverResult::OPTIMAL);
+  REQUIRE(constexpr_abs(r.iterate.z(0)) < cfg.primal_feas_tol);
+  REQUIRE(constexpr_abs(r.iterate.z(1) - 1.) < cfg.primal_feas_tol);
+  cfg.reg = {0., 0.};
+  const auto singular = PrimalDualIPM(p, cfg).res;
+  REQUIRE(singular.stalled);
+  REQUIRE(singular.event == NumericalEvent::FACTORIZATION_FAILED);
 }

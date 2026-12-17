@@ -171,7 +171,7 @@ struct PositiveSemidefiniteCone
    * F'(w) = - w^{-1}
    * F''(w) = P(w^{-1})
    *
-   * F''(w^{-1}) x = y
+   * F''(w) x = y
    *
    * @param x in K
    * @param y in K^*

@@ -138,15 +138,11 @@ struct NonnegOrthantCone
   }
 
   /**
-   * @brief hessian
+   * @brief Orthant barrier Hessian at the Nesterov-Todd scaling point.
    *
-   * F''(w) -> pushforward operator that maps primal / tangent dir to change in
-   * gradient at scaling point w... acts as forward sensitivity & curvature
-   *
-   * w_i = sqrt(x_i/y_i)
-   * F(w) = -log(sum(w_i))
-   * F'(w) = -(1/w)^{T}
-   * F''(w) = diag(1/w^2)
+   * With w_i = sqrt(x_i / y_i), the barrier φ(w) = -sum_i log(w_i)
+   * has gradient -1/w_i and Hessian diag(1/w_i²). The safeguards below
+   * bound the denominators without introducing cross-coordinate terms.
    *
    * @param x in K
    * @param y in K^*
