@@ -156,7 +156,7 @@ struct SecondOrderCone
   /**
    * @brief in interior of K
    *
-   * @param slack vector
+   * @param x Candidate slack in spatial-first order.
    *
    * @return bool
    */
@@ -277,32 +277,12 @@ struct SecondOrderCone
   }
 
   /**
-   * @brief hessian
+   * @brief SOC barrier Hessian at the Nesterov-Todd scaling point.
    *
-   * w = X^{1/2} (X^{1/2} S X^{1/2})^{-1/2} X^{1/2}
-   * PSD congruence map X^{1/2} S X^{1/2} equivalent to quad rep P(x^{1/2}) y
-   * for SOC then another congruence map X^{1/2} inner X^{1/2} equivalent to
-   * same quad rep
-   *
-   * w = P(x^{1/2})(P(x^{-1/2})y)^{1/2}
-   *
-   * let w = (x,t)
-   * ** cone of squares **
-   * x circ x  = hat{x} circ hat{x} = (2xt, x^T x + t^2); t^2 - x^T x >= 0
-   * ** 2-eig / rank-2 jordan algebra **
-   * two eigs: t +- x^T x
-   * det(hat{x}) = lam1*lam2 = t^2 - x^T x > 0
-   * ** self-concordant barrier **
-   * F(w) = F(x,t) = -log det(w)
-   * F'(w) = -w^{-1}
-   * F''(w) = P(w^{-1})
-   *
-   * F''(w) x = P(w^{-1}) x
-   *
-   * P(w)y = x
-   *
-   * let z = w^{-1}
-   * P(z) = 2L(z)^2 - L(z^2)
+   * For w = (v,t), the Jordan eigenvalues are t ± ||v||₂.
+   * The barrier is -log(t² - ||v||₂²). In the Jordan trace inner product
+   * its gradient is -w^{-1} and its Hessian is P(w^{-1}).
+   * The scaling point satisfies P(w)y = x, so P(w^{-1})x = y.
    *
    * @param x in K
    * @param y in K^*
@@ -419,12 +399,12 @@ struct SecondOrderCone
   /**
    * @brief trace
    *
-   * trace(x circ y) = last elem
+   * trace(x circ y) = 2 times the last coordinate
    *
    * @param x in K
    * @param y in K^*
    *
-   * @return (x circ y)(-1)
+   * @return 2 (x circ y)(M - 1)
    */
   constexpr T trace_impl(const Slack& x, const Slack& y) const {
     return nu_impl() * circ_impl(x, y)(M - 1);
@@ -523,8 +503,7 @@ struct SecondOrderCone
    *
    * (v,t) in K or K^*
    *
-   * @param v (vector)
-   * @param t (scalar)
+   * @param x Cone point (v,t) with the time component last.
    *
    * @return tuple(lam1,lam2)
    */

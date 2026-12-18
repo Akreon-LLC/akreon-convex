@@ -144,6 +144,7 @@ bool check_sdp(std::mt19937& rng, std::size_t trial, std::size_t steps) {
   cfg.steps = steps;
   const PrimalDualIPM solver(prob, cfg);
   const auto& res = solver.res;
+  if (!valid_solution(prob, cfg, res)) return false;
   MatT<N> actual{};
   index = 0;
   bool finite = true;

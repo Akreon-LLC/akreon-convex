@@ -43,6 +43,17 @@ TEST_CASE("Exponential and power cone initial points belong to their cones",
 }
 
 TEST_CASE("Nonnegative cone scaling and numerical safeguards", "[cone_test]") {
+  SECTION("Runtime scaling resolves small ratios without clamping the inputs") {
+    using Slack = Vectord<2>;
+    constexpr NonnegOrthantCone<Slack> cone;
+    constexpr auto unit = cone.w(cone.e(), cone.e());
+    STATIC_REQUIRE(all_equal(std::get<0>(unit), cone.e(), 1e-10));
+    // Force the runtime math path. The legacy Newton estimate stopped at 1e-10.
+    volatile double large = 1e24;
+    const auto [w, event] = cone.w(cone.e(), Slack{double(large), 1.0});
+    REQUIRE(event == NumericalEvent::NONE);
+    REQUIRE(constexpr_abs(w(0) * 1e12 - 1.0) < 1e-14);
+  }
   SECTION("Affine correction reports denominator safeguards") {
     using Slack = Vectord<4>;
     constexpr NonnegOrthantCone<Slack> rplus;
@@ -666,4 +677,29 @@ TEST_CASE("PSD cone owns membership in the symmetric ambient space",
   // Zero-pivot Cholesky paths cannot be evaluated as constant expressions.
   REQUIRE(!cone.in_cone(linalg::coordinates<Space>(boundary)));
   REQUIRE(!cone.in_cone(linalg::coordinates<Space>(zero)));
+}
+
+TEST_CASE("Native Jordan solves agree with dense multiplication operators") {
+  STATIC_REQUIRE([] {
+    using V = Vectord<3>;
+    auto check = [](auto cone, V lambda) {
+      Matrixd<3, 3> a{};
+      for (size_t j = 0; j < 3; ++j) {
+        V e{};
+        e(j) = 1;
+        const auto col = cone.circ(lambda, e);
+        for (size_t i = 0; i < 3; ++i) a(i, j) = col(i);
+      }
+      const V rhs{1., -2., 3.};
+      const LDL dense(a);
+      if (!dense.is_valid()) return false;
+      const auto [ref, event] = dense.solve(rhs);
+      const auto [x, status] = cone.solve_jordan(lambda, rhs);
+      for (size_t i = 0; i < 3; ++i)
+        if (constexpr_abs(x(i) - ref(i)) > 1e-12) return false;
+      return status == event;
+    };
+    return check(SecondOrderCone<V>{}, V{1., -2., 4.}) &&
+           check(PositiveSemidefiniteCone<V, 2>{}, V{3., 1., 4.});
+  }());
 }

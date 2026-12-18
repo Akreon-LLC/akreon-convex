@@ -99,6 +99,7 @@ bool check_quad_form(const MatT<N>& P, const VecT<N>& q, double r, double cap,
     const auto cfg = make_fuzz_config();
     const PrimalDualIPM solver(prob, cfg);
     const auto& res = solver.res;
+    if (!valid_solution(prob, cfg, res)) return false;
     double actual_cost = r;
     bool feasible = all_nonnegative<N>(res.iterate.z, TOL) &&
                     sum_decision<N>(res.iterate.z) <= cap + TOL;

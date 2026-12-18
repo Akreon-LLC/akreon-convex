@@ -68,15 +68,24 @@ ctest --preset host-sanitized
 
 For a custom test build, set `-DAKREON_CONVEX_ENABLE_SANITIZERS=ON`. This
 instruments the Convex test executables through `Akreon::LinalgSanitizers`,
-available in Linalg `v0.1.1` and later.
+provided by the Linalg dependency.
 
 ## Dependency management
 
-Dependency resolution follows this precedence:
+Convex requires Linalg `v0.2.1` or newer for native runtime square roots.
+When reusing a build directory, check any cached `AKREON_LINALG_GIT_TAG`
+or local checkout override. Use a fresh build directory for the default pin.
+
+When a parent project already defines `Akreon::Linalg`, Convex reuses that
+target. Select Linalg v0.2.1 or newer in the parent as well. For example,
+when testing a local Convex checkout from Control, set both
+`FETCHCONTENT_SOURCE_DIR_AKREON_CONVEX` and `FETCHCONTENT_SOURCE_DIR_AKREON_LINALG`.
+
+Otherwise, dependency resolution follows this precedence:
 
 1. Explicit local source checkout using `FETCHCONTENT_SOURCE_DIR_AKREON_LINALG`.
 2. Installed `AkreonLinalg` CMake package through `CMAKE_PREFIX_PATH`.
-3. CMake FetchContent using the pinned upstream `v0.1.2` release.
+3. CMake FetchContent using the pinned upstream `v0.2.1` release.
 
 Users may override the upstream repository or revision using `AKREON_LINALG_GIT_REPOSITORY` and `AKREON_LINALG_GIT_TAG`.
 

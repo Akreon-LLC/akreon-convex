@@ -31,6 +31,7 @@ bool run_lp_trial(std::mt19937& rng) {
   const auto config = make_fuzz_config();
   const PrimalDualIPM solver(prob, config);
   const auto& res = solver.res;
+  if (!valid_solution(prob, config, res)) return false;
   if (res.tag != SolverResult::OPTIMAL || res.stalled) {
     std::fprintf(stderr, "LP solve failed: tag=%d stalled=%d iter=%zu\n",
                  static_cast<int>(res.tag), res.stalled, res.num_iter);
@@ -48,6 +49,19 @@ bool run_lp_trial(std::mt19937& rng) {
     return false;
   }
 
+  using enum convex::newton::StorageLayout;
+  for (auto layout : {diagonal, block_diagonal_2x2, tridiagonal, arrowhead}) {
+    const auto model = coupled_lp<N>(layout, -1.0 * c);
+    const auto sparsity = convex::newton::analyze_primal_sparsity(
+        model.constraint_map().linear_part(), model.constraint_cones());
+    const auto result = PrimalDualIPM(model, config).res;
+    if (sparsity.storage_layout() != layout ||
+        result.tag != SolverResult::OPTIMAL || result.stalled ||
+        !valid_solution(model, config, result)) {
+      std::fprintf(stderr, "Coupled LP mismatch for layout %d\n", int(layout));
+      return false;
+    }
+  }
   return true;
 }
 

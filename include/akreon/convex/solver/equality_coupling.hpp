@@ -6,6 +6,7 @@
 #pragma once
 
 #include "akreon/linalg/linalg_util.hpp"
+#include "newton_system.hpp"
 
 namespace convex {
 
@@ -17,14 +18,14 @@ struct NoEqualityCoupling {
   /**
    * @brief solve for pz step
    *
-   * @param M^{-1} (LDL(M))
-   * @param pz_rhs (rhs to be solved)
+   * @param M_inv Valid factor of the regularized primal block.
+   * @param pz_rhs Cone contribution to the primal right-hand side.
    * @param rd (dual residual)
-   * @param req (equality residual - unused)
    *
-   * @return (pz, pnu, event)
+   * @return Primal step, equality multiplier step and numerical event.
    */
-  constexpr auto solve_step(const auto& M_inv, const Var& pz_rhs, const Var& rd,
+  constexpr auto solve_step(const newton::VectorFactor<Var> auto& M_inv,
+                            const Var& pz_rhs, const Var& rd,
                             const NuVar& /* req */) const {
     const auto [pz, event] = M_inv.solve(pz_rhs + rd);
     return std::tuple(pz, NuVar{}, event);
@@ -48,10 +49,10 @@ template <linalg::MatrixContainer EqMat, typename SchurFactor,
           linalg::VectorContainer Var, linalg::VectorContainer NuVar>
 struct SchurEqualityCoupling {
   /**
-   * @brief CTOR
+   * @brief Retain the equality map and Schur factor for both Newton directions.
    *
-   * @param A (eq mat)
-   * @param S_inv (schur factor)
+   * @param A_in Linear equality map.
+   * @param S_inv_in Valid factor of the Schur complement.
    */
   constexpr explicit SchurEqualityCoupling(const EqMat& A_in,
                                            const SchurFactor& S_inv_in)
@@ -64,14 +65,15 @@ struct SchurEqualityCoupling {
    * pz = M^{-1}(hat{r}_d - A^T pnu)
    * where hat{r}_d = pz_rhs + rd
    *
-   * @param M^{-1} (LDL(M))
-   * @param pz_rhs (rhs to be solved)
+   * @param M_inv Valid factor of the regularized primal block.
+   * @param pz_rhs Cone contribution to the primal right-hand side.
    * @param rd (dual residual)
    * @param req (equality residual)
    *
-   * @return (pz, pnu, event)
+   * @return Primal step, equality multiplier step and numerical event.
    */
-  constexpr auto solve_step(const auto& M_inv, const Var& pz_rhs, const Var& rd,
+  constexpr auto solve_step(const newton::VectorFactor<Var> auto& M_inv,
+                            const Var& pz_rhs, const Var& rd,
                             const NuVar& req) const {
     const auto [M_inv_pz, event_one] = M_inv.solve(pz_rhs + rd);
     if (linalg::is_fatal_event(event_one))
@@ -92,7 +94,7 @@ struct SchurEqualityCoupling {
 
   /** @brief member vars **/
   EqMat A{};         ///< Equality mat
-  SchurFactor S_inv; ///< Schur factor S = (A M^{-1} A^T)^{-1}
+  SchurFactor S_inv; ///< LDLᵀ factor of @f$S = A M^{-1} A^T@f$.
 };
 
 /**
@@ -102,10 +104,10 @@ template <linalg::MatrixContainer EqMat, linalg::Field Scalar,
           linalg::VectorContainer Var, linalg::VectorContainer NuVar>
 struct ScalarEqualityCoupling {
   /**
-   * @brief CTOR
+   * @brief Retain the equality map and Schur factor for both Newton directions.
    *
-   * @param A (equality matrix)
-   * @param s (scalar)
+   * @param A_in Single equality row.
+   * @param s_in Positive scalar Schur complement.
    */
   constexpr explicit ScalarEqualityCoupling(const EqMat& A_in,
                                             const Scalar& s_in)
@@ -118,14 +120,15 @@ struct ScalarEqualityCoupling {
    * pz = M^{-1}(hat{r}_d - A^T pnu)
    * where hat{r}_d = pz_rhs + rd
    *
-   * @param M^{-1} (LDL(M))
-   * @param pz_rhs (rhs to be solved)
+   * @param M_inv Valid factor of the regularized primal block.
+   * @param pz_rhs Cone contribution to the primal right-hand side.
    * @param rd (dual residual)
    * @param req (equality residual)
    *
-   * @return (pz, pnu, event)
+   * @return Primal step, equality multiplier step and numerical event.
    */
-  constexpr auto solve_step(const auto& M_inv, const Var& pz_rhs, const Var& rd,
+  constexpr auto solve_step(const newton::VectorFactor<Var> auto& M_inv,
+                            const Var& pz_rhs, const Var& rd,
                             const NuVar& req) const {
     const auto [M_inv_pz, event_one] = M_inv.solve(pz_rhs + rd);
     if (linalg::is_fatal_event(event_one))
@@ -134,6 +137,9 @@ struct ScalarEqualityCoupling {
     const auto schur_rhs = A * M_inv_pz - req;
     NuVar pnu{};
     pnu(0) = schur_rhs(0) / s;
+    if (!std::isfinite(pnu(0)))
+      return std::tuple(Var{}, NuVar{},
+                        linalg::NumericalEvent::NONFINITE_SOLUTION);
 
     const auto [pz, event_two] =
         M_inv.solve(pz_rhs + rd - linalg::transpose(A) * pnu);

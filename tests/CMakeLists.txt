@@ -1,6 +1,6 @@
 if(AKREON_CONVEX_ENABLE_SANITIZERS)
   if(NOT TARGET Akreon::LinalgSanitizers)
-    message(FATAL_ERROR "AKREON_CONVEX_ENABLE_SANITIZERS requires Akreon::LinalgSanitizers from Linalg v0.1.1 or later. Use FETCHCONTENT_SOURCE_DIR_AKREON_LINALG or update the installed Linalg package.")
+    message(FATAL_ERROR "AKREON_CONVEX_ENABLE_SANITIZERS requires Akreon::LinalgSanitizers from Linalg v0.2.1 or later. Use FETCHCONTENT_SOURCE_DIR_AKREON_LINALG or update the installed Linalg package.")
   endif()
   if(NOT CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$" OR
       CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
@@ -27,6 +27,11 @@ if(BUILD_UNIT_TESTS)
     FetchContent_Declare(Catch2 GIT_REPOSITORY https://github.com/catchorg/Catch2.git GIT_TAG v3.8.1)
     FetchContent_MakeAvailable(Catch2)
   endif()
+
+  add_executable(newton_system_test unit/newton_system_test.cpp)
+  target_link_libraries(newton_system_test PRIVATE Akreon::Convex Catch2::Catch2WithMain)
+  akreon_test_options(newton_system_test)
+  add_test(NAME newton_system_test COMMAND newton_system_test)
 
   add_executable(cone_test unit/cone_test.cpp)
   target_link_libraries(cone_test PRIVATE Akreon::Convex Akreon::ConvexTestSupport Catch2::Catch2WithMain)

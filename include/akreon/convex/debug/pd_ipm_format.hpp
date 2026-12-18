@@ -61,6 +61,8 @@ inline constexpr const char* numerical_event_to_cstr(
       return "DB_MAX_ITERS_REACHED";
     case linalg::NumericalEvent::FACTORIZATION_FAILED:
       return "FACTORIZATION_FAILED";
+    case linalg::NumericalEvent::NONFINITE_SOLUTION:
+      return "NONFINITE_SOLUTION";
     case linalg::NumericalEvent::EVD_FAILED:
       return "EVD_FAILED";
   }

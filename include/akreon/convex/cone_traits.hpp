@@ -42,50 +42,38 @@ struct PowerCone;
 template <typename Cone>
 struct cone_traits;
 
-/// @brief Cone traits for NonnegOrthantCone.
-template <linalg::VectorContainer Vec>
-struct cone_traits<NonnegOrthantCone<Vec>> : std::false_type {
+/// @brief Shared scalar, dimension and symmetry metadata for a cone block.
+/// A diagonal Hessian guarantee must hold at every scaling point.
+template <linalg::VectorContainer Vec, ConeType Type>
+struct cone_traits_base : std::false_type {
   using SlackT = Vec;
   using T = linalg::vector_element_t<Vec>;
-  static constexpr ConeType CT = ConeType::SYMMETRIC;
+  static constexpr ConeType CT = Type;
   static constexpr std::size_t N = linalg::vector_dim_v<Vec>;
+  static constexpr bool has_diagonal_hessian = false;
 };
 
-/// @brief Cone traits for SecondOrderCone.
 template <linalg::VectorContainer Vec>
-struct cone_traits<SecondOrderCone<Vec>> : std::false_type {
-  using SlackT = Vec;
-  using T = linalg::vector_element_t<Vec>;
-  static constexpr ConeType CT = ConeType::SYMMETRIC;
-  static constexpr std::size_t N = linalg::vector_dim_v<Vec>;
+struct cone_traits<NonnegOrthantCone<Vec>>
+    : cone_traits_base<Vec, ConeType::SYMMETRIC> {
+  static constexpr bool has_diagonal_hessian = true;
 };
 
-/// @brief Cone traits for PositiveSemidefiniteCone.
+template <linalg::VectorContainer Vec>
+struct cone_traits<SecondOrderCone<Vec>>
+    : cone_traits_base<Vec, ConeType::SYMMETRIC> {};
+
 template <linalg::VectorContainer Vec, std::size_t Dim>
-struct cone_traits<PositiveSemidefiniteCone<Vec, Dim>> : std::false_type {
-  using SlackT = Vec;
-  using T = linalg::vector_element_t<Vec>;
-  static constexpr ConeType CT = ConeType::SYMMETRIC;
-  static constexpr std::size_t N = linalg::vector_dim_v<Vec>;
+struct cone_traits<PositiveSemidefiniteCone<Vec, Dim>>
+    : cone_traits_base<Vec, ConeType::SYMMETRIC> {};
+
+template <linalg::VectorContainer Vec>
+struct cone_traits<ExpCone<Vec>> : cone_traits_base<Vec, ConeType::ASYMMETRIC> {
 };
 
-/// @brief Cone traits for ExpCone.
 template <linalg::VectorContainer Vec>
-struct cone_traits<ExpCone<Vec>> : std::false_type {
-  using SlackT = Vec;
-  using T = linalg::vector_element_t<Vec>;
-  static constexpr ConeType CT = ConeType::ASYMMETRIC;
-  static constexpr std::size_t N = linalg::vector_dim_v<Vec>;
-};
-
-/// @brief Cone traits for PowerCone.
-template <linalg::VectorContainer Vec>
-struct cone_traits<PowerCone<Vec>> : std::false_type {
-  using SlackT = Vec;
-  using T = linalg::vector_element_t<Vec>;
-  static constexpr ConeType CT = ConeType::ASYMMETRIC;
-  static constexpr std::size_t N = linalg::vector_dim_v<Vec>;
-};
+struct cone_traits<PowerCone<Vec>>
+    : cone_traits_base<Vec, ConeType::ASYMMETRIC> {};
 
 /// @brief alias for scalar type in cone
 template <class Cone>
@@ -99,6 +87,14 @@ using cone_slack_t = typename cone_traits<linalg::remove_cvref_t<Cone>>::SlackT;
 template <class Cone>
 inline constexpr bool is_cone_symmetric_v =
     cone_traits<linalg::remove_cvref_t<Cone>>::CT == ConeType::SYMMETRIC;
+
+/// @brief Whether the cone guarantees independent Hessian rows at every
+/// iterate. A custom cone that omits this guarantee permits coupling across its
+/// full block.
+template <class Cone>
+inline constexpr bool has_diagonal_hessian_v = requires {
+  requires cone_traits<linalg::remove_cvref_t<Cone>>::has_diagonal_hessian;
+};
 
 /// @brief helper to get N from cone
 template <class Cone>

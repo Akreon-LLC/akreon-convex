@@ -5,7 +5,9 @@
 
 #pragma once
 
+#include <variant>
 #include "canonical_form_builder.hpp"
+#include "newton_storage.hpp"
 
 namespace convex {
 
@@ -24,6 +26,18 @@ constexpr auto make_problem(const Var& x) {
   return ConvexProblem<decltype(new_builder), StageType::INIT>(new_builder);
 }
 
+/// @brief External views may change through aliases even on a const builder.
+template <class Builder>
+inline constexpr bool owns_constraint_maps_v = false;
+
+/// @brief Both canonical coefficient matrices are stored by value.
+template <class Domain, class Objective, class T, size_t M, size_t N, size_t R,
+          size_t C, class Trace, class... Cones>
+inline constexpr bool owns_constraint_maps_v<conic::CanonicalFormBuilder<
+    Domain, Objective,
+    conic::ConeBlock<affine::AffineMap<linalg::Matrix<T, M, N>>, Cones...>,
+    affine::AffineMap<linalg::Matrix<T, R, C>>, Trace>> = true;
+
 /**
  * @brief ConvexProblem
  *
@@ -40,16 +54,31 @@ constexpr auto make_problem(const Var& x) {
  */
 template <conic::BuilderLike Builder, StageType Stage>
 struct [[nodiscard("Use the returned optimization problem")]] ConvexProblem {
+private:
+  /// Cache Newton layouts only for finalized problems whose const builder
+  /// owns both constraint matrices.
+  static constexpr bool cache_storage =
+      Stage == StageType::PROBLEM_SET && std::is_const_v<Builder> &&
+      owns_constraint_maps_v<std::remove_const_t<Builder>>;
+
+public:
   /// @brief alias for scalar type
   using T = linalg::space_type_t<conic::builder_dom_t<Builder>>;
 
   /**
    * @brief CTOR
    *
-   * @param builder
+   * @param builder_in Canonical maps and cone blocks for this stage.
    */
   constexpr explicit ConvexProblem(const Builder& builder_in)
-      : builder(builder_in) {}
+      : builder(builder_in) {
+    if constexpr (cache_storage) {
+      if (validate())
+        storage = newton::analyze_storage(builder.cb.map.linear_part(),
+                                          builder.cb.cones,
+                                          builder.eq_map.linear_part());
+    }
+  }
 
   /**
    * @brief in set constraint
@@ -278,8 +307,20 @@ struct [[nodiscard("Use the returned optimization problem")]] ConvexProblem {
     return builder.canonical_trace;
   }
 
-  /** @brief member var */
-  Builder builder;
+  /// @brief Reuse the Newton layouts computed at problem finalization.
+  /// Mutable builders are analyzed by the solver after any coefficient edits.
+  constexpr newton::NewtonStorage newton_storage() const
+    requires(cache_storage)
+  {
+    return storage;
+  }
+
+  Builder builder; ///< Canonical maps, cone blocks and trace.
+
+private:
+  /// Problems ineligible for caching store no layout metadata.
+  [[no_unique_address]] std::conditional_t<cache_storage, newton::NewtonStorage,
+                                           std::monostate> storage{};
 };
 
 } // namespace convex

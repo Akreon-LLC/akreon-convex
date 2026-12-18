@@ -45,6 +45,11 @@ TEST_CASE("Minimal SDP", "[sdp_test]") {
     constexpr Vectord<2> c{1.0, 1.0};
     constexpr auto cx = WeightedSum<Space>()(c, x);
     constexpr auto prob_min = x_constr.minimize(cx);
+    STATIC_REQUIRE(convex::newton::analyze_primal_sparsity(
+                       prob_min.constraint_map().linear_part(),
+                       prob_min.constraint_cones())
+                       .storage_layout() ==
+                   convex::newton::StorageLayout::packed_symmetric);
 
     STATIC_REQUIRE(is_problem_set_v<decltype(prob_min)>);
     STATIC_REQUIRE(prob_min.validate());
