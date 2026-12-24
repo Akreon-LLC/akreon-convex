@@ -1,123 +1,127 @@
 # Akreon Convex Architecture
 
-This guide describes expression assembly, canonicalization, and solver data flow.
-For supported problem classes and future work, see the [support roadmap](ROADMAP.md).
+Akreon Convex turns typed expressions into a conic problem and solves it with
+a primal-dual interior-point method (PD-IPM). Convex owns modeling, cone
+membership, and solver policy. Akreon Linalg supplies fixed-size storage,
+affine maps, and numerical kernels. Control and Dynamics can consume Convex
+without becoming dependencies.
 
-## Source organization
+## Header dependencies
 
-Paths are relative to `include/akreon/convex/`.
+Arrows point from a header to one it includes directly. The overview groups
+headers by responsibility. Green covers modeling and canonicalization, amber
+covers cones, blue covers the solver and Newton systems, and gray covers
+policy and diagnostics.
 
-| Path | Responsibility |
+![Convex header groups and their direct dependencies](images/architecture.svg)
+
+[Open the full header graph](headers.svg) to trace individual files under
+`include/akreon/convex/`, including the umbrella `convex.hpp` and includes
+within groups. Each focused diagram below shows all direct includes among
+the selected headers. The diagrams use the default build without
+`AKREON_REPORT_OUTPUT` and omit external headers. Enabling reporting adds
+a direct include from `pred_corr.hpp` to `pd_ipm_trace.hpp`.
+
+## Modeling expressions and constraints
+
+Variables and atoms carry dimensions, domains, and curvature in their types.
+The disciplined convex programming (DCP) rules constrain how expressions
+compose. Sets describe membership constraints. For example, a linear matrix
+inequality (LMI) constrains an affine matrix expression to the positive
+semidefinite (PSD) cone.
+
+![Variables, quadratic expressions, and LMI dependencies](images/modeling.svg)
+
+The [square atom](https://github.com/Akreon-LLC/akreon-convex/blob/main/include/akreon/convex/functions/square.hpp)
+illustrates the transition from a nonlinear expression to a cone constraint.
+For a scalar affine expression u, introduce an auxiliary variable t with
+u² ≤ t. The rotated second-order cone condition u² ≤ 2vw gives exactly this
+bound when v = ½ and w = t. Minimizing t alone drives it to u² at an optimum.
+
+## Canonicalization
+
+Each atom emits a local recipe for affine cone maps, auxiliary columns, and
+equalities. The [canonical builder](https://github.com/Akreon-LLC/akreon-convex/blob/main/include/akreon/convex/canonical_form_builder.hpp)
+combines these recipes into one coordinate layout. Repeated references to a
+decision variable share a column. Each lift owns its auxiliary columns, so
+two squares of the same variable can share the input while keeping separate
+bounds.
+
+![Problem assembly, canonical emission, traces, and Newton storage](images/canonicalization.svg)
+
+`ConvexProblem` ties the objective to the assembled constraints. A canonical
+trace records how the model maps to the assembled representation. Layout
+selection also works with tracing disabled.
+
+## Product cones
+
+The builder preserves concrete cone types in `constraint_cones()`. A product
+can therefore combine blocks with different scaling and correction rules.
+`cone_traits` supplies structural guarantees used during storage selection.
+
+![Concrete cones, cone blocks, and shared traits](images/cones.svg)
+
+| Cone | Structure used by the solver |
 | --- | --- |
-| `atom.hpp`, `variable.hpp`, `convex_traits.hpp` | Typed expressions, variables, and DCP contracts |
-| `functions/`, `composed/` | Atoms and compositions, including quadratic forms |
-| `sets/`, `inequality.hpp`, `intersection.hpp`, `sum.hpp` | Constraints and expression combinations |
-| `canonical_emission.hpp`, `canonical_form_builder.hpp` | Local recipes and shared cone/equality layouts |
-| `cones/`, `cone_traits.hpp`, `cone_block.hpp` | Cone operations and product blocks |
-| `convex_problem.hpp` | Problem assembly and objectives |
-| `solver/`, `solver_traits.hpp`, `solver_config.hpp` | Primal-dual iteration, results, and configuration |
-| `canonical_trace.hpp`, `debug/` | Canonicalization traces and diagnostic formatting |
+| Nonnegative orthant | Diagonal scaling couples only columns active in the same row. |
+| Second-order cone (SOC) | Jordan multiplication uses an arrowhead solve. The solver moves the last coordinate to the front and restores the original order afterward. |
+| Positive semidefinite | Jordan multiplication uses packed storage in scaled symmetric coordinates. |
 
-## Data flow
+Exponential and power cone headers support parts of modeling and
+canonicalization. End-to-end solver support remains in progress. See the
+[support roadmap](ROADMAP.md) before choosing a formulation.
 
-1. Variables and atoms encode dimensions, domains, curvature, and composition
-   in template types. Constraints and objectives form a typed problem.
-2. Atoms emit affine cone maps and auxiliary/equality requirements. The builder
-   merges them into a shared layout of decision and auxiliary coordinates.
-3. The primal-dual solver consumes that canonical form, evaluates residuals,
-   forms Newton/Schur systems, and applies predictor/corrector updates.
-4. Results carry termination status, numerical events, and optional traces.
-   Callers must inspect those results; a valid model need not have an optimum.
+## Primal-dual iteration
 
-## Ownership and reference
+The [PD-IPM solver](https://github.com/Akreon-LLC/akreon-convex/blob/main/include/akreon/convex/solver/pd_ipm.hpp)
+evaluates residuals, builds the Newton system, computes predictor and
+corrector directions, and backtracks to select a step.
 
-`convex` owns modeling and solving; `conic` owns cone/building infrastructure;
-`config` holds solver settings. Convex owns optimization domains and cone
-membership; Linalg owns generic matrices, spaces, affine maps,
-and numerical kernels. Convex has no dependency on Control or Dynamics.
+![PD-IPM, predictor and corrector, equality coupling, and Newton factors](images/solver.svg)
 
-Doxygen's namespace, class, and file indexes provide API contracts and algorithm
-flow from the headers.
+A finalized immutable problem with owned coefficients caches two layout
+tags in `NewtonStorage`, one for the primal matrix and one for the equality
+Schur complement. Cold and warm solves reuse the tags. Numerical factors
+change with cone scaling and are recomputed each iteration. Within an
+iteration, equality elimination and both directions reuse the LDLᵀ factor.
 
-## Newton systems
+### Newton systems
 
-Finalizing an immutable problem with owned coefficient matrices computes
-`NewtonStorage` once. It retains two layout tags for the primal and
-equality factors. Cold and warm solves
-reuse the tags and recompute the numerical factors at each iteration.
-Intermediate stages keep no tags. Mutable builders and custom models
-without cached layouts use the same analysis at solve initialization.
+Consider three orthant rows with active column pairs {0, 1}, {2, 3}, and
+{1, 2}. The last pair crosses the boundary between aligned 2 × 2 blocks.
+The primal matrix still fits tridiagonal storage, but all four columns are
+connected. Its inverse can couple columns 0 and 3, so the Schur complement
+may need denser storage.
 
-Shared variables already use the same column and each lift owns its auxiliary
-columns. This works with tracing disabled. An exact nonzero coefficient
-activates its column regardless of magnitude.
+[Newton systems and storage selection](NEWTON_SYSTEMS.md) explains the
+scaling equations, layout tests, and equality coupling in detail.
 
-For each self-scaled cone, $H_k$ is the barrier Hessian at its current
-Nesterov–Todd scaling point. The builder keeps the concrete cone types in
-`constraint_cones()`. Each type supplies a structural guarantee through
-`cone_traits`, while `H(x, y)` computes the operator at each iteration.
-Self-duality alone does not imply a diagonal Hessian.
+## Reading a result
 
-For one cone, let $x$ be the primal slack, $y$ its dual variable, and $P$
-the Jordan quadratic representation. For the cone barrier $\phi$ at the
-Nesterov–Todd scaling point $w$, use the Jordan trace inner product to
-represent the Hessian $H = \phi''(w)$. It maps primal to dual and its
-inverse maps dual to primal.
+Inspect [`PrimalDualResult`](https://github.com/Akreon-LLC/akreon-convex/blob/main/include/akreon/convex/solver/pd_ipm_result.hpp)
+before using the iterate.
 
-$$
-H x = P(w^{-1})x = y, \qquad H^{-1}y = P(w)y = x.
-$$
+- Check `tag`, the numerical `event`, and whether backtracking `stalled`.
+  A small gap alone does not establish feasibility.
+- The solver assigns `OPTIMAL` using the cone residual `rp`, dual residual
+  `rd`, and normalized gap `mu`. For equality-constrained problems, check
+  the separate equality residual `req` against the application's tolerance.
+- Use `canonical_trace` to investigate assembly and `solver_trace` to inspect
+  iteration history when tracing is enabled.
 
-For each summand $F_k^T H_k F_k$, diagonal orthant scaling couples only
-columns that occur in the same row. For other cones the solver allows every
-pair of columns active anywhere in the cone to couple. Summing these edges
-gives a conservative support graph. Diagonal regularization adds no edges.
+## Refresh the diagrams offline
 
-For each group, `record_pairwise_couplings` scans its active columns once.
-A singleton adds no edges. For two columns, their separation determines
-whether they are adjacent. An adjacent pair starting at an even index
-also fits an aligned 2 by 2 block. An edge touching column zero fits the
-arrowhead. Three or more columns induce a triangle and require packed
-storage. Each group can only eliminate layouts.
+Run from the repository root with Python 3, C++26-capable Clang, Graphviz,
+and a local Linalg checkout. The default include directory is
+`../akreon-linalg/include`. Pass `--linalg-include PATH` for another checkout
+or an installed include directory containing `akreon/linalg/`.
 
-For example, three orthant rows touching {0, 1}, {2, 3}, and {1, 2}
-fit tridiagonal storage. The last row crosses a block boundary and rules
-out aligned pairs regardless of processing order.
+```sh
+python3 docs/architecture.py
+git diff -- docs/headers.svg docs/images/
+```
 
-For aligned blocks of width $b$ in canonical order, a group fits exactly
-when its first and last columns have the same integer quotient by $b$.
-Every group must fit, and $b$ must divide the matrix order. The current
-block specialization uses $b=2$. For even $n$ of at least four, it stores
-$3n/2$ coefficients instead of the $2n-1$ in a tridiagonal matrix.
-The skipped entries are precisely the links between successive pairs.
-Assembly and LDLᵀ both skip those links. This changes the amount of work
-within the common factorization algorithm. It does not change the global
-Newton equations.
-
-In parallel, a disjoint set tracks which columns are connected by a path.
-Each group joins its active columns to the first one. In this example
-the labels evolve from `[0,1,2,3]` to `[0,0,2,3]`, `[0,0,2,2]`, then
-`[0,0,0,0]`. Columns 0 and 3 can therefore couple in the inverse
-even though the primal matrix has a structural zero there. Schur analysis
-uses these components to group equality rows.
-
-In canonical order the solver tries diagonal, aligned 2 by 2 blocks,
-half-bandwidth one, and a scalar arrowhead with shared coordinate zero.
-Other symmetric patterns use a packed triangle. This bounds template
-instantiations. The runtime factor variant reserves space for its largest
-alternative. Assembly streams one scaled column at a time and updates only
-stored entries. Predictor, corrector and equality elimination reuse the LDLᵀ
-factor.
-
-For $A M^{-1} A^T$, inversion can fill each connected component of the
-primal graph. Two equality rows can couple when both touch the same
-component, even through different columns. Independent blocks can therefore
-give a banded Schur matrix when only neighboring rows share blocks. A
-connected tridiagonal primal matrix can give a full Schur matrix. Zero and
-one equality retain their specialized paths.
-
-Orthant corrections are componentwise. SOC Jordan multiplication has the
-time component last. The solver moves it to the first coordinate for
-Linalg's arrowhead representation and restores the original order after the
-solve. PSD Jordan multiplication is symmetric in the existing scaled
-symmetric-vector coordinates and uses packed storage.
+Clang traces each Convex header independently. Graphviz renders all views
+from those traces. Add unclassified headers to `GROUPS` and adjust `FOCUS`
+to change the detailed views. Review SVG changes alongside the headers.
+Graphviz versions and local fonts can affect layout.

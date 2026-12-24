@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.30)
-project(AkreonConvex VERSION 0.2.0 LANGUAGES CXX)
+project(AkreonConvex VERSION 0.2.1 LANGUAGES CXX)
 option(BUILD_UNIT_TESTS "Build Catch2 unit tests" ${PROJECT_IS_TOP_LEVEL})
 option(BUILD_FUNCTIONAL_TESTS "Build functional tests" ${PROJECT_IS_TOP_LEVEL})
 option(AKREON_CONVEX_ENABLE_SANITIZERS "Instrument Convex tests with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)

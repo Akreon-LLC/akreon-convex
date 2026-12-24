@@ -85,7 +85,7 @@ Otherwise, dependency resolution follows this precedence:
 
 1. Explicit local source checkout using `FETCHCONTENT_SOURCE_DIR_AKREON_LINALG`.
 2. Installed `AkreonLinalg` CMake package through `CMAKE_PREFIX_PATH`.
-3. CMake FetchContent using the pinned upstream `v0.2.1` release.
+3. CMake FetchContent using the pinned upstream `v0.2.2` release.
 
 Users may override the upstream repository or revision using `AKREON_LINALG_GIT_REPOSITORY` and `AKREON_LINALG_GIT_TAG`.
 

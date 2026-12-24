@@ -5,7 +5,8 @@ Typed convex modeling, conic canonicalization, and primal-dual optimization in C
 ## Start here
 
 - [Build, install, and examples](https://github.com/Akreon-LLC/akreon-convex#readme)
-- [Architecture](ARCHITECTURE.md): source organization and design.
+- [Architecture](ARCHITECTURE.md) follows a model from expressions to solver results.
+- [Newton systems](NEWTON_SYSTEMS.md) explains primal and Schur storage selection.
 - [Support and roadmap](ROADMAP.md): implemented capabilities and limitations.
 - \ref convex "API reference": types and functions.
 
