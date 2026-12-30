@@ -1,3 +1,6 @@
+# Copyright © 2026 Akreon LLC
+# SPDX-License-Identifier: Apache-2.0
+
 name: Publish Documentation
 
 on:
@@ -8,6 +11,10 @@ on:
       - "include/**"
       - "docs/**"
       - ".github/workflows/pages.yaml"
+  workflow_run:
+    workflows: ["Convex benchmarks"]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -19,7 +26,13 @@ concurrency:
 
 jobs:
   build:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event.workflow_run.event)))
     permissions:
+      actions: read
       contents: read
       pages: read
     runs-on: ubuntu-24.04
@@ -32,7 +45,25 @@ jobs:
           sudo apt-get install -y doxygen graphviz
 
       - name: Generate documentation
-        run: doxygen Doxyfile
+        run: python3 docs/build.py
+
+      - name: Include the latest successful full main report
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for event in push schedule workflow_dispatch; do
+            gh run list --workflow benchmarks.yml --branch main --event "$event" \
+              --status success --limit 1 --json databaseId,createdAt > "$event.json"
+          done
+          run=$(jq -sr 'add | max_by(.createdAt) | .databaseId // empty' push.json schedule.json workflow_dispatch.json)
+          dest=docs/doxygen/html/benchmarks
+          mkdir -p "$dest"
+          if [[ -n "$run" ]]; then
+            gh run download "$run" --name convex-full --dir "$dest"
+            test -s "$dest/index.html"
+          else
+            echo '<h1>Convex benchmarks</h1><p>Awaiting the first full main run.</p>' > "$dest/index.html"
+          fi
 
       - uses: actions/configure-pages@v5
 

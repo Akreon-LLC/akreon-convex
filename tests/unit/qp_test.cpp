@@ -531,7 +531,8 @@ TEST_CASE("Huber minimization solves with a nonnegative lower bound",
 
   constexpr auto config = [] {
     PrimalDualIPMConfig<double> cfg{};
-    cfg.duality_gap_tol = 1e-4;
+    // Bound the aggregate gap for the Huber epigraph at its zero minimum.
+    cfg.duality_gap_tol = 2e-4;
     return cfg;
   }();
   constexpr PrimalDualIPM solver(prob_min, config);
@@ -540,6 +541,8 @@ TEST_CASE("Huber minimization solves with a nonnegative lower bound",
   constexpr auto trace = solver.trace;
 #endif
 
+  STATIC_REQUIRE(constexpr_abs(res.convex_obj - res.dual_obj) <=
+                 config.duality_gap_tol);
   STATIC_REQUIRE(res.tag == SolverResult::OPTIMAL);
   STATIC_REQUIRE(res.num_iter > 0 && res.num_iter <= PD_IPM_STEPS);
 #ifdef AKREON_REPORT_OUTPUT
@@ -701,4 +704,53 @@ TEST_CASE("Neighboring square penalties share the middle variable") {
   STATIC_REQUIRE(sparsity.component[0] == sparsity.component[2]);
   STATIC_REQUIRE(sparsity.storage_layout() ==
                  convex::newton::StorageLayout::packed_symmetric);
+}
+
+TEST_CASE("Factored quadratics preserve the affine variable map", "[qp_test]") {
+  using Space = Matrixd<1, 3>;
+  constexpr auto x = Variable<VarMeta<Space>>();
+  constexpr Vectord<3> d{2., -1., 0.};
+  constexpr Vectord<3> u{1., -1., 2.};
+  // At y=(1,2,-1), (diag(d²)+uuᵀ)y=(1,5,-6).
+  constexpr Vectord<3> q{-1., -5., 6.};
+  constexpr auto y = x.add(Vectord<3>{0.25, -0.5, 1.});
+  constexpr auto prob =
+      make_problem(x).minimize(QuadForm<Space>::from_factors(d, u, q, 0.75, y));
+  STATIC_REQUIRE(prob.linear_objective() ==
+                 Vectord<6>{-1., -5., 6., 0., 1., 1.});
+  STATIC_REQUIRE(prob.builder.coord_map.translation()(0) == 9.);
+  PrimalDualIPMConfig<double> cfg{};
+  cfg.steps = 100;
+  cfg.primal_feas_tol = cfg.dual_feas_tol = cfg.duality_gap_tol = 1e-7;
+  const PrimalDualIPM solver(prob, cfg);
+  REQUIRE(solver.res.tag == SolverResult::OPTIMAL);
+  const Vectord<3> expected{0.75, 2.5, -2.};
+  for (size_t j = 0; j < 3; ++j)
+    REQUIRE(std::abs(solver.res.iterate.z(j) - expected(j)) < 1e-4);
+}
+
+TEST_CASE("Dense and factored quadratics share the translated minimizer",
+          "[qp_test]") {
+  using Space = Matrixd<1, 2>;
+  constexpr Variable<VarMeta<Space>> x;
+  constexpr Vectord<2> b{1., -2.};
+  constexpr auto y = x.add(b);
+  constexpr Vectord<2> d{2., 3.};
+  constexpr Vectord<2> u{1., -1.};
+  // P y + q = 0 at y = (1, 2).
+  constexpr Vectord<2> q{-3., -19.};
+  constexpr Vectord<2> expected{0., 4.};
+  constexpr auto P = mat_traits<Matrixd<2, 2>>{}(5., -1., -1., 10.);
+  const auto check = [&](const auto& objective) {
+    const auto prob = make_problem(x).minimize(objective);
+    PrimalDualIPMConfig<double> cfg{};
+    cfg.steps = 100;
+    cfg.primal_feas_tol = cfg.dual_feas_tol = cfg.duality_gap_tol = 1e-7;
+    const PrimalDualIPM solver(prob, cfg);
+    REQUIRE(solver.res.tag == SolverResult::OPTIMAL);
+    for (std::size_t i = 0; i < 2; ++i)
+      REQUIRE(std::abs(solver.res.iterate.z(i) - expected(i)) < 1e-4);
+  };
+  check(make_quad_form(P, q, y));
+  check(QuadForm<Space>::from_factors(d, u, q, 0., y));
 }

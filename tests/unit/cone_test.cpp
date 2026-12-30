@@ -5,7 +5,9 @@
 
 #include <algorithm>
 #include <catch2/catch_test_macros.hpp>
+#include <cmath>
 #include <iostream>
+#include <limits>
 #include <random>
 
 #include <akreon/linalg/linalg.hpp>
@@ -54,6 +56,38 @@ TEST_CASE("Nonnegative cone scaling and numerical safeguards", "[cone_test]") {
     REQUIRE(event == NumericalEvent::NONE);
     REQUIRE(constexpr_abs(w(0) * 1e12 - 1.0) < 1e-14);
   }
+  SECTION("NT scaling preserves small interior pairs under common rescaling") {
+    constexpr auto check = []<typename T>() {
+      using Slack = Vector<T, 2>;
+      constexpr NonnegOrthantCone<Slack> cone;
+      constexpr T precision = std::numeric_limits<T>::epsilon();
+      constexpr T small = T(1) / T(1048576);
+      constexpr Slack x{small, T(1)};
+      constexpr Slack y{T(1), small};
+      constexpr auto original = cone.w(x, y);
+      constexpr auto scaled = cone.w(small * x, small * y);
+      constexpr auto h = cone.H(small * x, small * y);
+      constexpr auto guarded = cone.w(Slack{T(0), T(1)}, Slack{T(1), T(0)});
+      STATIC_REQUIRE(std::get<1>(scaled) == NumericalEvent::NONE);
+      STATIC_REQUIRE(std::get<0>(scaled) == std::get<0>(original));
+      STATIC_REQUIRE(std::get<0>(scaled)(0) == T(1) / T(1024));
+      STATIC_REQUIRE(std::get<0>(h).apply(x) == y);
+      STATIC_REQUIRE(std::get<1>(guarded) ==
+                     NumericalEvent::NUMERICAL_SAFEGUARD);
+      STATIC_REQUIRE(std::get<0>(guarded)(0) == precision);
+      STATIC_REQUIRE(std::get<0>(guarded)(1) == T(1) / precision);
+    };
+    check.operator()<float>();
+    check.operator()<double>();
+  }
+  SECTION("Small NT weights retain the inverse scaling identity") {
+    using Slack = Vectord<2>;
+    constexpr NonnegOrthantCone<Slack> cone;
+    constexpr Slack x{0x1p-80, 1.0};
+    constexpr auto h = cone.H(x, cone.e());
+    STATIC_REQUIRE(std::get<1>(h) == NumericalEvent::NONE);
+    STATIC_REQUIRE(std::get<0>(h).apply(x) == cone.e());
+  }
   SECTION("Affine correction reports denominator safeguards") {
     using Slack = Vectord<4>;
     constexpr NonnegOrthantCone<Slack> rplus;
@@ -65,13 +99,15 @@ TEST_CASE("Nonnegative cone scaling and numerical safeguards", "[cone_test]") {
     STATIC_REQUIRE(std::get<1>(interior) == NumericalEvent::NONE);
     STATIC_REQUIRE(std::get<0>(interior) == Slack{3.0, -0.5, -2.0, 0.0});
 
+    constexpr double floor = std::numeric_limits<double>::epsilon() *
+                             std::numeric_limits<double>::epsilon();
     // Zero, positive below the floor, and negative denominators all clamp.
     // A safeguard is reported even when the corresponding numerator is zero.
     constexpr auto clamped = rplus.scaled_affine_correction(
-        Slack{2.0, 0.0, rplus.eps / 2.0, -1.0}, scaling, px, py);
+        Slack{2.0, 0.0, floor / 2.0, -1.0}, scaling, px, py);
     STATIC_REQUIRE(std::get<1>(clamped) == NumericalEvent::NUMERICAL_SAFEGUARD);
     STATIC_REQUIRE(std::get<0>(clamped) ==
-                   Slack{3.0, -2.0 / rplus.eps, -2.0 / rplus.eps, 0.0});
+                   Slack{3.0, -2.0 / floor, -2.0 / floor, 0.0});
   }
 
   SECTION("Test rplus cone api") {
@@ -168,6 +204,50 @@ TEST_CASE("Nonnegative cone scaling and numerical safeguards", "[cone_test]") {
       REQUIRE(rplus.in_cone(x + alpha * p));
       REQUIRE(!rplus.in_cone(x + (alpha_hit + boundary_eps) * p));
     }
+  }
+}
+
+TEST_CASE("Cone identities survive uniform changes of scale", "[cone_test]") {
+  using Slack = Vectord<3>;
+  constexpr SecondOrderCone<Slack> soc;
+  constexpr NonnegOrthantCone<Slack> orthant;
+  constexpr PositiveSemidefiniteCone<Slack, 2> psd;
+  constexpr Slack x{0.5, 0., 1.};
+  constexpr Slack p{1., 0., 0.};
+  constexpr Slack d{1., 2., 4.};
+  constexpr Slack matrix{2., 0.5, 1.};
+  constexpr auto step = soc.alpha_max(1e-10 * x, 1e-10 * p);
+  STATIC_REQUIRE(constexpr_abs(step - 0.495) < 1e-14);
+  constexpr Slack linear{-1., 0., -1.};
+  STATIC_REQUIRE(constexpr_abs(soc.alpha_max(x, linear) - 0.7425) < 1e-14);
+  STATIC_REQUIRE(std::get<1>(soc.inv(Slack{1., 0., 1.})) ==
+                 NumericalEvent::NUMERICAL_SAFEGUARD);
+  STATIC_REQUIRE(std::get<1>(psd.gamma_F(Slack{-1., 0., -1.}, psd.e())) ==
+                 NumericalEvent::FACTORIZATION_FAILED);
+  constexpr auto extreme =
+      orthant.gamma_F(Slack{0x1p-170, 1., 2.}, orthant.e());
+  STATIC_REQUIRE(constexpr_abs(std::get<0>(extreme) - 169. * ln2_v<double>) <
+                 1e-11);
+  const auto expected = std::get<0>(psd.gamma_F(matrix, psd.e()));
+  const auto pair = psd.gamma_F(Slack{2e-14, 0., 1e-14}, Slack{1e6, 0., 3e6});
+  REQUIRE(std::get<1>(pair) == NumericalEvent::NONE);
+  REQUIRE(constexpr_abs(std::get<0>(pair) - std::log(25. / 24.)) < 1e-12);
+  for (double scale : {1e-14, 1e-6, 1., 1e6}) {
+    CAPTURE(scale);
+    const auto point = scale * x;
+    const auto [inv, status] = soc.inv(point);
+    REQUIRE(status == NumericalEvent::NONE);
+    REQUIRE(L2<Slack>()(soc.circ(point, inv) - soc.e()) < 1e-12);
+    REQUIRE(constexpr_abs(soc.alpha_max(point, scale * p) - 0.495) < 1e-12);
+    const auto [gamma, event] = orthant.gamma_F(scale * d, orthant.e());
+    REQUIRE(event == NumericalEvent::NONE);
+    REQUIRE(constexpr_abs(
+                gamma - std::get<0>(orthant.gamma_F(d, orthant.e()))) < 1e-12);
+    REQUIRE(constexpr_abs(scale * std::get<0>(orthant.grad(scale * d))(0) +
+                          1.) < 1e-12);
+    const auto [value, psd_event] = psd.gamma_F(scale * matrix, psd.e());
+    REQUIRE(psd_event == NumericalEvent::NONE);
+    REQUIRE(constexpr_abs(value - expected) < 1e-12);
   }
 }
 
@@ -293,6 +373,9 @@ TEST_CASE("PSD cone scaling and interior-point identities", "[cone_test]") {
     using Slack = Vectord<3>;
     constexpr PositiveSemidefiniteCone<Slack, 2> psd;
     STATIC_REQUIRE(psd.nu() == 2.0);
+    constexpr auto trial = psd.gamma_F(psd.e(), Slack{1., 0., 1e-20});
+    STATIC_REQUIRE(std::get<1>(trial) ==
+                   linalg::NumericalEvent::FACTORIZATION_FAILED);
     STATIC_REQUIRE(constexpr_abs(std::get<0>(psd.gamma_F(psd.e(), psd.e()))) <
                    eps);
     STATIC_REQUIRE(psd.in_cone(psd.x0()));
@@ -702,4 +785,67 @@ TEST_CASE("Native Jordan solves agree with dense multiplication operators") {
     return check(SecondOrderCone<V>{}, V{1., -2., 4.}) &&
            check(PositiveSemidefiniteCone<V, 2>{}, V{3., 1., 4.});
   }());
+}
+
+TEST_CASE("Lorentz membership handles extreme spatial scales", "[cone_test]") {
+  using V = Vector<float, 3>;
+  constexpr SecondOrderCone<V> cone;
+  STATIC_REQUIRE(cone.in_cone(V{1e20f, 0.f, 2e20f}));
+  STATIC_REQUIRE_FALSE(cone.in_cone(V{2e-30f, 0.f, 1e-30f}));
+  REQUIRE(cone.in_cone(V{1e20f, 0.f, 2e20f}));
+  REQUIRE_FALSE(cone.in_cone(V{2e-30f, 0.f, 1e-30f}));
+  REQUIRE_FALSE(
+      cone.in_cone(V{std::numeric_limits<float>::quiet_NaN(), 0.f, 1.f}));
+}
+
+TEST_CASE("Lorentz square roots reconstruct small and boundary points",
+          "[cone_test]") {
+  auto check = []<class T>() {
+    using V = Vector<T, 3>;
+    const SecondOrderCone<V> cone;
+    for (const V x : {V{}, V{T(0), T(0), T(4)}, V{T(3), T(4), T(5)},
+                      V{T(-1e-30), T(0), T(2e-30)}, V{T(1e20), T(0), T(2e20)},
+                      V{T(1e-9), T(0), T(2e-9)}, V{T(1e-9), T(0), T(1)}}) {
+      const auto r = cone.sqrt(x);
+      const auto reconstructed = cone.circ(r, r);
+      for (size_t i = 0; i < 3; ++i)
+        if (!(constexpr_abs(reconstructed(i) - x(i)) <=
+              T(8) * std::numeric_limits<T>::epsilon() * constexpr_abs(x(i))))
+          return false;
+    }
+    return true;
+  };
+  STATIC_REQUIRE(check.template operator()<float>());
+  STATIC_REQUIRE(check.template operator()<double>());
+  REQUIRE(check.template operator()<float>());
+  REQUIRE(check.template operator()<double>());
+}
+
+TEST_CASE("Lorentz NT scaling preserves uniformly rescaled interior pairs",
+          "[cone_test]") {
+  auto check = []<class T>(T scale) {
+    using V = Vector<T, 3>;
+    const SecondOrderCone<V> cone;
+    const V x{T(1), T(0), T(2)};
+    const V y = cone.e();
+    const auto [reference, initial] = cone.w(x, y);
+    const auto [w, event] = cone.w(scale * x, scale * y);
+    const auto [h, status] = cone.H(scale * x, scale * y);
+    if (initial != NumericalEvent::NONE || event != NumericalEvent::NONE ||
+        status != NumericalEvent::NONE)
+      return false;
+    const auto mapped = h.apply(scale * x);
+    constexpr T tol = T(32) * std::numeric_limits<T>::epsilon();
+    for (size_t i = 0; i < 3; ++i)
+      if (!(constexpr_abs(w(i) - reference(i)) <= tol &&
+            constexpr_abs(mapped(i) / scale - y(i)) <= tol))
+        return false;
+    return true;
+  };
+  STATIC_REQUIRE(check(1e-5f));
+  STATIC_REQUIRE(check(1e-9));
+  for (double scale : {1e-5, 1e-9}) {
+    REQUIRE(check(float(scale)));
+    REQUIRE(check(scale));
+  }
 }

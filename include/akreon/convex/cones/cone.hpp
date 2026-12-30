@@ -7,10 +7,11 @@
 
 #include <climits>
 #include <optional>
+#include <tuple>
 
 #include "akreon/convex/cone_traits.hpp"
 #include "akreon/linalg/operator/hessian.hpp"
-#include "akreon/linalg/operator/ldl.hpp"
+#include "akreon/linalg/factor/ldl.hpp"
 
 namespace conic {
 
@@ -74,12 +75,17 @@ struct Cone {
   }
 
   /**
-   * @brief hessian
+   * @brief Return the barrier Hessian used for primal-dual scaling.
    *
-   * @param x in K
-   * @param y in K^*
+   * For the symmetric cones, H is the Hessian at the Nesterov–Todd
+   * scaling point w. In exact arithmetic without safeguards, H = P(w⁻¹)
+   * is symmetric positive definite and H.apply(x) = y.
    *
-   * @return (H, event)
+   * @param x Primal slack in the interior of K.
+   * @param y Dual slack in the interior of the dual cone.
+   *
+   * @return Operator and numerical event. A safeguard may perturb the
+   * scaling identity. Discard the operator if the event is fatal.
    */
   constexpr auto H(const Slack& x, const Slack& y) const {
     return self().H_impl(x, y);
@@ -339,4 +345,17 @@ struct Cone {
   constexpr auto self() const { return static_cast<const Derived&>(*this); }
 };
 
+/**
+ * @brief Keep the H() result for cones without a specialized representation.
+ *
+ * @tparam Operator Cone scaling operator.
+ * @param result Operator and numerical event returned by H().
+ *
+ * @return The original operator and event, unchanged.
+ */
+template <typename Operator>
+constexpr auto cache_scaling(
+    std::tuple<Operator, linalg::NumericalEvent> result) {
+  return result;
+}
 } // namespace conic

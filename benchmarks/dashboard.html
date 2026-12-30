@@ -1,0 +1,260 @@
+<!doctype html>
+<!-- Copyright © 2026 Akreon LLC
+     SPDX-License-Identifier: Apache-2.0 -->
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>C++26 Convex Optimization Benchmarks: akreon-convex vs. Clarabel | Akreon</title>
+<meta name="description" content="Compare cold solver latency, allocation traffic and numerical accuracy on seeded LP, QP, QCQP, SOCP and SDP problems.">
+<style>
+*{box-sizing:border-box}body{margin:auto;max-width:1180px;padding:4vw 3vw;color:#182c37;background:#f5f8fa;font:16px/1.5 system-ui}
+header,form,.legend{display:flex;align-items:center;gap:18px;flex-wrap:wrap}header{justify-content:space-between;color:#376070;font:600 13px monospace;letter-spacing:.08em}
+h1{font-size:clamp(28px,4vw,46px);margin:22px 0 4px;letter-spacing:-.04em}p{color:#435866;margin:6px 0 18px}
+section,details{background:white;border:1px solid #d9e2e7;border-radius:15px;padding:22px;margin:18px 0}label,summary{font-weight:600;font-size:14px}
+select{display:block;font:inherit;color:inherit;border:1px solid #bccdd6;padding:8px 15px;margin-top:5px;border-radius:8px;background:white}
+.legend{font-size:13px;margin:16px 0;gap:8px}.gradient{width:115px;height:9px;background:linear-gradient(90deg,#bb4247,#edf2f4,#007f78);border-radius:4px}
+.scroll{overflow:auto}table{width:100%;border-spacing:4px;font-size:14px;font-variant-numeric:tabular-nums}
+th{text-align:left;white-space:nowrap;padding:7px}thead th{text-align:center;color:#526977}thead th:first-child{text-align:left}
+td{padding:0;text-align:center;min-width:88px}button{font:inherit;font-weight:600;cursor:pointer;border:none;border-radius:6px;width:100%;padding:14px 6px}
+button:focus-visible,button:hover{outline:2px solid #183c51}#info{white-space:pre-line;font-size:14px;border-top:1px solid #dde6eb;padding-top:15px;margin-top:16px;overflow-wrap:anywhere}
+button span{display:block;font-size:12px;font-weight:400;margin-top:4px}
+#info{max-height:18rem;overflow:auto}
+summary{cursor:pointer}small{color:#546978}a{color:#006e68}
+</style></head><body>
+<header><span>AKREON / CONVEX</span><span>FLOAT64 · FIXED-SIZE</span></header>
+<h1>Solver benchmarks</h1>
+<p><b>Passed</b> requires both native success and independent accuracy. <b>Native solved rate</b> shows Akreon’s own decision. <b>Performance</b> compares jointly accurate results regardless of status. Select a cell for each solver’s breakdown.</p><p id="intro"></p>
+<section>
+<form>
+<label>Comparison<select id="family"><option value="Canonical">Same cone program</option><option>End-to-end</option></select></label>
+<label id="subset">End-to-end subset<select id="mode"><option value="fixed">Fixed problem</option><option value="cost_update">Objective update</option><option value="parametric">Parameter-varying surrogates</option></select></label>
+<label id="regime-label">Regime<select id="regime"><option value="all">All regimes</option><option value="stationary">Stationary</option><option value="smooth">Smooth</option><option value="jump">Jump</option><option value="switch">Switch</option></select></label>
+<label>Reference<select id="solver"></select></label>
+<label>Metric<select id="metric"></select></label>
+</form>
+<p id="definition"></p>
+<div class="legend"><span id="scale"><span id="other"></span> <span class="gradient" style="display:inline-block"></span> Akreon</span> <span id="hint"></span></div>
+<div class="scroll"><table id="grid"></table></div>
+<div id="info" aria-live="polite"></div>
+</section>
+<section id="quality" hidden>
+<h2>Independent numerical quality · parametric workloads</h2>
+<p>Each solver contributes its own finite pairs regardless of status or oracle agreement. Tick zero is excluded. Objective disagreement uses the saved relative error against the oracle. Each metric counts only available values.</p>
+<form>
+<label>Workload<select id="workload"><option value="">All workloads</option></select></label>
+<label>Variables<select id="dimension"><option value="">All sizes</option></select></label>
+<label>Residual<select id="residual">
+<option value="objective">Objective disagreement</option><option value="mean">Mean complementarity</option><option value="worst">Worst complementarity</option>
+<option value="primal">Primal feasibility</option><option value="dual">Dual feasibility</option>
+<option value="stationarity">Stationarity</option><option value="gap">Relative objective gap</option>
+</select></label>
+</form>
+<p id="qualityNote"></p>
+<div class="scroll"><table id="distribution"></table></div>
+<h3>Share of available measurements at or below each tolerance</h3>
+<div class="scroll"><table id="profile"></table></div>
+<small>Complementarity uses absolute slack × multiplier products in objective units. Feasibility, stationarity and gap use relative scales. For infeasible pairs the gap is a diagnostic only.</small>
+</section>
+<section>
+<h2>Reading the speedups</h2>
+<p>Follow each row from left to right. At 1× the solvers tie. At 2× Akreon takes half the reference time. At 0.5× it takes twice as long.</p>
+<p>Compare Ball SOCP with Quadratic bound QCQP to see how expressing the same ball differently affects timing. Compare Box QP with Dense QP to see how coupling variables changes timing under the same bounds. For SDP, N counts matrix rows, so N = 8 represents 36 independent entries in a symmetric matrix.</p>
+<h2>What the rows measure</h2>
+<p>Each row names the original problem before conversion to cones.</p>
+<p><b>Box LP</b> is a linear program. Each variable stays between 0 and 1, and the cost is linear.</p>
+<p><b>Box QP</b> is a quadratic program with the same bounds. Each variable has its own quadratic cost, so you can minimize each one independently.</p>
+<p><b>Dense QP</b> keeps the same bounds. Cross terms such as x₁x₂ link variables in the cost. “Dense” describes the matrix of quadratic coefficients (the Hessian).</p>
+<p><b>Factored QP</b> solves the same problem as Dense QP. It supplies the quadratic cost as a sum of weighted squares plus one squared dot product. Compare median times across these two rows to see the effect of the representation.</p>
+<p><b>Ball SOCP</b> and <b>Quadratic bound QCQP</b> minimize a linear cost over the same unit ball. The second-order cone program (SOCP) bounds the length directly, ‖x‖₂ ≤ 1. The quadratically constrained quadratic program (QCQP) bounds its square, x₁² + … + xₙ² ≤ 1. The two forms have the same feasible points.</p>
+<p><b>PSD bounds SDP</b> is a semidefinite program. It minimizes a linear cost on the diagonal of a symmetric matrix whose eigenvalues lie between 0 and 1.</p>
+</section>
+<details><summary>Methods and limits</summary>
+<p><b>Solver comparisons</b> time fresh setup, solve and teardown after modeling and format conversion. For QPs, both solvers receive the same lifted cone program. Solved rates use each solver’s own status. Timing, iterations, allocation traffic and speedup require both results to pass the numerical checks and have valid timings, regardless of native status. Tick zero is excluded from measured rates and comparisons. Its status remains in the diagnostics.</p>
+<p><b>End-to-end comparisons</b> include modeling or parameter assignment through primal extraction. <b>Fixed</b> rebuilds the model for a fixed problem. <b>Objective update</b> covers the standard LP/QP cases with fixed constraints and quadratic coefficients. <b>Parameter-varying surrogates</b> use seeded Box LP, allocation, CBF, MPC, and MHE models; both sides rebuild fresh high-level DCP problems for each changed tick, with inputs and independent validation outside timing. These are synthetic surrogates, not exact plant simulations or warm-start comparisons. Python overhead is included. Imports and process startup are excluded. We check original feasibility and objective agreement separately. Scaled surrogate runs additionally check dual feasibility, stationarity and the primal–dual gap in original coordinates. Residual maxima use each solver’s available measurements independently.</p>
+<p>Strict surrogate smoke coverage uses N=2 and N=4. Larger-N numerical failures remain visible in the full results and this dashboard.</p>
+<p>Clarabel probes must report one QDLDL thread. BLAS thread limits are set to one. Accelerate exposes no count here. Numerical warm starts are disabled in workflow comparisons; cached model or solver data reuse is not an iterate warm start.</p>
+<p>Fixed-input percentiles use 101 batch averages on the first seed. They do not establish individual-call jitter or real-time bounds. Allocation probes count intercepted malloc, calloc and realloc requests on the calling thread in a separate replay. Stack, peak heap and workspace are unavailable.</p>
+<p>Problem size counts original variables, except for SDP where it is matrix order. Exponential and power cones are unsupported. Iteration counts describe different algorithms and are left uncolored.</p>
+<small id="meta"></small>
+</details>
+<script>
+const run={{DATA}};
+const $=id=>document.getElementById(id);
+const descriptions={
+ Passed:['%','Share of measured attempts that are both natively Solved and meet all independent numerical checks at or below the target.'],
+ Solved:['%','Share of measured attempts reporting Solved on each side. Numerical thresholds do not affect this rate.'],
+ Speedup:['×','Median of paired reference time divided by Akreon time. Above 1× favors Akreon.'],
+ Median:[' µs','Median per-solve latency across jointly accurate pairs.'],
+ P95:[' µs','95th percentile of latency across jointly accurate pairs.'],
+ 'Fixed P50':[' µs','Median batch average for the first seed.'],
+ 'Fixed P99':[' µs','99th percentile of batch averages for the first seed.'],
+ allocations:[' calls','Median intercepted allocation requests per solve.'],
+ bytes:[' B','Median bytes requested per solve. This measures allocation traffic.'],
+ objective:['','Largest relative objective error against the known optimum.'],
+ primal:['','Largest primal violation across original and canonical constraints.'],
+ dual:['','Largest normalized dual violation. Canonical also includes stationarity.'],
+ stationarity:['','Largest scaled infinity norm of Px + q + Aᵀy.'],
+ gap:['','Largest normalized absolute primal–dual gap.'],
+ Iterations:[' iterations','Median iterations on jointly accurate pairs. Compare algorithms with care.']
+};
+const unique=a=>[...new Set(a)];
+const fmt=x=>Number(x.toPrecision(3)).toString();
+for(const [title,names] of [
+ ['Quality',['Passed']],
+ ['Native convergence',['Solved']],
+ ['Performance · jointly accurate',['Speedup','Median','P95','Iterations','Fixed P50','Fixed P99','allocations','bytes']],
+ ['Independent quality · maximum',['objective','primal','dual','stationarity','gap']]
+]){
+ const group=document.createElement('optgroup');
+ group.label=title;
+ for(const name of names)group.append(new Option(({Passed:'Passed',Solved:'Native solved rate'})[name]||name[0].toUpperCase()+name.slice(1),name));
+ $('metric').append(group);
+}
+$('meta').textContent=[run.host,run.cpu,run.compiler,run.rust,...run.peers,run.revision,'first seed '+run.seed,'target '+run.target].join(' · ');
+function refs(){
+ const family=$('family').value, workflow=family==='End-to-end';
+ const parametric=workflow&&$('mode').value==='parametric';
+ $('subset').hidden=!workflow;
+ $('mode').disabled=!workflow;
+ $('regime-label').hidden=!parametric;
+ $('regime').disabled=!parametric;
+ for(const opt of $('metric').options){
+   const scaled=parametric&&run.parametric_validation==='scaled-inf-v1';
+   opt.disabled=(workflow&&['allocations','bytes'].includes(opt.value))
+     ||(workflow&&!scaled&&['dual','gap'].includes(opt.value))
+     ||(!scaled&&opt.value==='stationarity')
+     ||(parametric&&['Fixed P50','Fixed P99'].includes(opt.value));
+   if(opt.selected&&opt.disabled)$('metric').value='Speedup';
+ }
+ const mode=workflow?$('mode').value:null, regime=parametric?$('regime').value:null;
+ $('solver').replaceChildren(...unique(run.cells.filter(c=>c.family===family&&(!workflow||c.mode===mode)&&(!parametric||c.regime===regime)).map(c=>c.solver)).map(s=>new Option(s)));
+ draw();
+}
+function draw(){
+ const family=$('family').value, solver=$('solver').value, metric=$('metric').value;
+ const workflow=family==='End-to-end', mode=workflow?$('mode').value:null;
+ const parametric=workflow&&mode==='parametric', regime=parametric?$('regime').value:null;
+ const cells=run.cells.filter(c=>c.family===family&&c.solver===solver&&(!workflow||c.mode===mode)&&(!parametric||c.regime===regime));
+ const sizes=unique(cells.map(c=>c.n)).sort((a,b)=>a-b);
+ const [unit,desc]=descriptions[metric];
+ const intros={
+   Canonical:'Same objective and cone constraints. Both start after canonicalization.',
+   fixed:'End-to-end / fixed: fresh Akreon C++ and CVXPY + Clarabel models for a fixed problem, from coefficients through canonicalization and solve to primal values.',
+   cost_update:'End-to-end subset: objective-only updates for the standard LP/QP cases. Constraints and quadratic coefficients stay fixed; CVXPY reuses a parameterized graph and Akreon reuses fixed constraints. Timed batches repeat q after an outside-timing prime.',
+   parametric:'End-to-end / parameter-varying surrogates: seeded Box LP, allocation, CBF, MPC, and MHE models. Both sides rebuild fresh high-level DCP problems for each changed tick; no plant feedback or numerical warm start.'
+ };
+ $('intro').textContent=workflow?intros[mode]:intros.Canonical;
+ const scaledDescriptions={
+   primal:'Largest scaled infinity norm of the positive part of Ax − b.',
+   objective:'Largest absolute difference from the oracle cost divided by max(1, |oracle cost|).'
+ };
+ const workflowDesc=workflow&&metric==='primal'?'Largest violation of the original constraints.':desc;
+ $('definition').textContent=parametric&&run.parametric_validation==='scaled-inf-v1'?(scaledDescriptions[metric]||desc):workflowDesc;
+ const native=metric==='Solved', accuracy=metric==='Passed';
+ const timing=['Speedup','Median','P95','Iterations','Fixed P50','Fixed P99','allocations','bytes'].includes(metric);
+ const checks=parametric?'objective, primal and dual feasibility, stationarity and gap':
+   workflow?'objective and primal feasibility':'objective, primal and dual feasibility (including stationarity) and gap';
+ if(accuracy||timing)$('definition').textContent+=' Required checks at ≤ '+run.target+' · '+checks+'.';
+ $('scale').hidden=native||metric==='Iterations';
+ $('hint').textContent=native?'Akreon only · select a cell for reference status and counts':
+   accuracy?'Top · Akreon    /    Bottom · '+solver:
+   (metric==='Speedup'?'1× neutral':'Cells show Akreon')+(timing?' · Below each value · timed accurate pairs / attempts':'')+' · — unavailable';
+ $('other').textContent=solver;
+ $('info').textContent='Select a cell for accuracy, native status and timing coverage.';
+ const grid=$('grid');grid.replaceChildren();
+ const header=grid.createTHead().insertRow();
+ function heading(row,text){const h=document.createElement('th');h.textContent=text;row.append(h)}
+ heading(header,'Problem / N');sizes.forEach(n=>heading(header,n));
+ const body=grid.createTBody();
+ for(const name of unique(cells.map(c=>c.name))){
+  const row=body.insertRow();heading(row,name);
+  for(const n of sizes){
+   const c=cells.find(c=>c.name===name&&c.n===n),td=row.insertCell();
+   if(!c||c.unsupported){td.textContent=c?'Unsupported':'—';continue}
+   const values=c.metrics[metric], [a,b]=values||[];
+   const button=document.createElement('button');td.append(button);
+   const ratio=metric==='Speedup'?a:(a===b?1:accuracy?a/b:b/a);
+   const score=native||a==null||b===null||metric==='Iterations'?0:Math.max(-1,Math.min(1,Math.log2(ratio)/3));
+   const rgb=(score>=0?[0,115,109]:[178,49,58]).map((v,i)=>Math.round(v*Math.abs(score)+[237,242,244][i]*(1-Math.abs(score))));
+   button.style.background='rgb('+rgb.join(',')+')';
+   button.style.color=Math.abs(score)>.64?'white':'#102834';
+   const display=x=>x==null?'—':accuracy||native?qualityShare(x):fmt(x)+unit;
+   button.textContent=display(a);
+   if(accuracy||timing){
+    const sub=document.createElement('span');
+    sub.textContent=accuracy?display(b):c.paired+'/'+c.total;
+    button.append(sub);
+   }
+   const countLabel=c.mode==='parametric'?'paired ticks':'paired seeds';
+   const detail=[name+' · N = '+n+' · '+c.jointly_accurate+'/'+c.total+' '+countLabel+' jointly accurate · '+c.paired+' with valid timings'];
+   for(const [key,label] of [['akreon','Akreon'],['reference',solver]]){
+    const counts=c.counts[key];
+    detail.push(label+' · passed '+counts.Passed+'/'+c.total+' · accurate '+counts.Accurate+'/'+c.total+' · native Solved '+counts.Solved+'/'+c.total+
+      ' · accurate without Solved '+counts.accurate_without_solve+
+      ' · Solved without confirmed accuracy '+(counts.Solved-counts.Passed));
+   }
+   if(values)detail.push(metric==='Speedup'?fmt(a)+'× paired speedup':'Akreon '+display(a)+' · '+solver+' '+display(b));
+   if(c.metrics.Median)detail.push('Median latency · Akreon '+fmt(c.metrics.Median[0])+' µs · '+solver+' '+fmt(c.metrics.Median[1])+' µs');
+   if(metric.startsWith('Fixed'))detail.push('Coverage is across seeds. The percentile uses only the first seed if jointly accurate.');
+   if(c.failures.length)detail.push('Status and missing data diagnostics · '+c.failures.length+' entries (includes setup)');
+   button.title=detail.concat(c.failures).join('\n');
+   button.onclick=()=>{$('info').textContent=button.title;$('info').scrollTop=0};
+  }
+ }
+}
+$('family').onchange=refs;$('mode').onchange=refs;$('regime').onchange=refs;$('solver').onchange=$('metric').onchange=draw;refs();
+function qualityShare(pct){
+ if(pct>0&&pct<0.01)return '<0.01%';
+ if(pct<100&&pct>99.99)return '>99.99%';
+ return pct.toFixed(2)+'%';
+}
+if(run.quality?.cells.length){
+ const {cells,thresholds}=run.quality;
+ const labels=['Akreon','CVXPY + Clarabel'];
+ $('quality').hidden=false;
+ for(const name of unique(cells.map(c=>c.name)).filter(Boolean)) $('workload').add(new Option(name,name));
+ function table(id,headers){
+  const t=$(id);
+  t.replaceChildren();
+  const row=t.createTHead().insertRow();
+  for(const text of headers){
+   const th=document.createElement('th');
+   th.textContent=text;
+   row.append(th);
+  }
+  return t.createTBody();
+ }
+ function qualityView(){
+  const n=Number($('dimension').value)||null;
+  const cell=cells.find(c=>c.name===($('workload').value||null)&&c.n===n);
+  const key=$('residual').value;
+  $('qualityNote').textContent=cell.sides[0].total.toLocaleString()+' attempts per solver across all regimes. Lower residuals indicate closer agreement.';
+  const stats=table('distribution',['Solver','Available','P50','P95','P99','Max']);
+  const profile=table('profile',['Solver',...thresholds.map(t=>t.toExponential(0))]);
+  cell.sides.forEach((side,i)=>{
+   const metric=side.metrics[key];
+   const row=stats.insertRow();
+   for(const value of [labels[i],(metric?.count||0).toLocaleString(),
+       ...[0,1,2,3].map(j=>metric?metric.quantiles[j].toExponential(2):'—')]) row.insertCell().textContent=value;
+   const bars=profile.insertRow();
+   bars.insertCell().textContent=labels[i];
+   thresholds.forEach((_,j)=>{
+    const td=bars.insertCell();
+    if(!metric){td.textContent='—';return}
+    const pct=100*metric.counts[j]/metric.count;
+    td.textContent=qualityShare(pct);
+    td.title=metric.counts[j]+' / '+metric.count;
+    td.style.background='linear-gradient(to right,'+(i?'#d9e5fa':'#bfece3')+' '+pct+'%,#f3f6f8 '+pct+'%)';
+   });
+  });
+ }
+ $('workload').onchange=()=>{
+  const sizes=cells.filter(c=>c.name===($('workload').value||null)&&c.n).map(c=>c.n).sort((a,b)=>a-b);
+  const previous=Number($('dimension').value);
+  $('dimension').replaceChildren(new Option('All sizes',''),...sizes.map(n=>new Option(n,n)));
+  if(sizes.includes(previous)) $('dimension').value=previous;
+  qualityView();
+ };
+ $('dimension').onchange=$('residual').onchange=qualityView;
+ $('workload').onchange();
+}
+</script></body></html>

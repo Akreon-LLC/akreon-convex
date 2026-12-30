@@ -21,7 +21,7 @@ namespace convex {
  */
 template <std::size_t NumCones, linalg::MatrixContainer ConeMat,
           linalg::MatrixContainer EqMat, linalg::VectorContainer Var,
-          linalg::VectorContainer ConeVar>
+          linalg::VectorContainer ConeVar, class Scalings = std::tuple<>>
 struct PredictorCorrector {
   /// @brief extract T and N from Mat
   using T = linalg::matrix_scalar_t<ConeMat>;
@@ -30,6 +30,21 @@ struct PredictorCorrector {
   static constexpr std::size_t EqRows = linalg::mat_rows_v<EqMat>;
   using NuVar = linalg::Vector<T, EqRows>;
   using Step = NewtonStep<Var, ConeVar, NuVar>;
+
+  /// Standalone calls accept the original matrix and index it for one pass.
+  using Map = std::conditional_t<std::tuple_size_v<Scalings> == 0, ConeMat,
+                                 newton::ConeColumns<ConeMat>>;
+
+  /// Assembly fills every slot before either direction uses it.
+  [[no_unique_address]] Scalings scalings{};
+
+  /// Standalone direction calls compute their own scaling.
+  template <size_t I>
+  constexpr decltype(auto) scaling(const auto& cone, const auto& x,
+                                   const auto& y) const {
+    if constexpr (std::tuple_size_v<Scalings> == 0) return cone.H(x, y);
+    else return std::get<I>(scalings).value();
+  }
 
   /**
    * @brief predictor (affine-scaling) direction
@@ -49,7 +64,7 @@ struct PredictorCorrector {
    */
   template <std::size_t idx = 0, std::size_t Start = 0>
   constexpr auto predictor(Var&& pz_rhs, const auto& K, const auto& M_inv,
-                           const auto& eq, const ConeMat& F, const ConeVar& rp,
+                           const auto& eq, const Map& F, const ConeVar& rp,
                            const Var& rd, const NuVar& req, const ConeVar& x,
                            const ConeVar& y
 #ifdef AKREON_REPORT_OUTPUT
@@ -57,80 +72,21 @@ struct PredictorCorrector {
                            PdIpmIterTrace<T, NumCones>& trace_state
 #endif
   ) const {
-    if constexpr (idx >= NumCones)
-      return std::tuple(std::move(pz_rhs), Step{},
-                        linalg::NumericalEvent::NONE);
-    else {
-      const auto Ki = std::get<idx>(K);
-      using Slack = conic::cone_slack_t<decltype(Ki)>;
-      constexpr std::size_t KiRows = linalg::vector_dim_v<Slack>;
-      constexpr std::size_t End = Start + KiRows;
-
-      using ConePoint = linalg::Vector<T, End - Start>;
-      ConePoint xk{}, yk{}, rpk{};
-
-      for (std::size_t i = Start, j = 0; i < End; ++i, ++j) {
-        xk(j) = x(i);
-        yk(j) = y(i);
-        rpk(j) = rp(i);
-      }
-
-      const auto [P, event] = Ki.H(xk, yk);
-      if (linalg::is_fatal_event(event))
-        return std::tuple(std::move(pz_rhs), Step{}, event);
-
-      const auto F_blk = linalg::get_block<Start, End, 0, N>(F);
-      const auto F_blk_T = linalg::transpose(F_blk);
-
-      ConePoint rhs_c = yk;
-
-      pz_rhs = pz_rhs - F_blk_T * P.apply(rpk) - F_blk_T * rhs_c;
+    return direction<idx, Start>(std::move(pz_rhs), nullptr, K, M_inv, eq, F,
+                                 rp, rd, req, x, y
 #ifdef AKREON_REPORT_OUTPUT
-      auto& cone_trace = trace_state.predictor.cone(idx);
-      cone_trace.mu = Ki.trace(xk, yk) / Ki.nu();
-      cone_trace.rhs_c_norm = linalg::L2<ConePoint>()(rhs_c);
-      cone_trace.pz_rhs_norm = linalg::L2<Var>()(pz_rhs);
-      cone_trace.active = true;
+                                 ,
+                                 trace_state.predictor
 #endif
-
-      auto [new_pz_rhs, step, next_event] = predictor<idx + 1, End>(
-          std::move(pz_rhs), K, M_inv, eq, F, rp, rd, req, x, y
-#ifdef AKREON_REPORT_OUTPUT
-          ,
-          trace_state
-#endif
-      );
-      if (linalg::is_fatal_event(next_event))
-        return std::tuple(std::move(new_pz_rhs), std::move(step), next_event);
-
-      if constexpr (idx + 1 == NumCones) {
-        const auto [pz_next, pnu_next, solve_event] =
-            eq.solve_step(M_inv, new_pz_rhs, rd, req);
-        if (linalg::is_fatal_event(solve_event))
-          return std::tuple(std::move(new_pz_rhs), std::move(step),
-                            solve_event);
-        step.pz = pz_next;
-        step.pnu = pnu_next;
-      }
-
-      const auto px_local = F_blk * step.pz + rpk;
-      const auto py_local = T(-1) * rhs_c - P.apply(px_local);
-
-      for (std::size_t i = Start, j = 0; i < End; ++i, ++j) {
-        step.px(i) = px_local(j), step.py(i) = py_local(j);
-      }
-
-      return std::tuple(std::move(new_pz_rhs), std::move(step),
-                        linalg::NumericalEvent::NONE);
-    }
+    );
   }
 
   /**
    * @brief corrector (centering) direction
    *
    * @param pz_rhs (forward pass accumulate)
-   * @param px_pred (newton step affine scaling dir x)
-   * @param py_pred (newton step affine scaling dir y)
+   * @param px_aff (newton step affine scaling dir x)
+   * @param py_aff (newton step affine scaling dir y)
    * @param K (cartesian product of cones)
    * @param M_inv (factored M = (F^T H F)^{-1})
    * @param eq (equality coupling)
@@ -145,12 +101,45 @@ struct PredictorCorrector {
   template <std::size_t idx = 0, std::size_t Start = 0>
   constexpr auto corrector(Var&& pz_rhs, const ConeVar& px_aff,
                            const ConeVar& py_aff, const auto& K,
-                           const auto& M_inv, const auto& eq, const ConeMat& F,
+                           const auto& M_inv, const auto& eq, const Map& F,
                            const ConeVar& rp, const Var& rd, const NuVar& req,
                            const ConeVar& x, const ConeVar& y
 #ifdef AKREON_REPORT_OUTPUT
                            ,
                            PdIpmIterTrace<T, NumCones>& trace_state
+#endif
+  ) const {
+    const T barrier = std::apply(
+        [](const auto&... cones) { return (T(0) + ... + cones.nu()); }, K);
+    const T mu_global = linalg::inner_product(x, y) / barrier;
+    return direction<idx, Start>(std::move(pz_rhs),
+                                 Affine{px_aff, py_aff, mu_global}, K, M_inv,
+                                 eq, F, rp, rd, req, x, y
+#ifdef AKREON_REPORT_OUTPUT
+                                 ,
+                                 trace_state.corrector
+#endif
+    );
+  }
+
+private:
+  struct Affine {
+    const ConeVar& px; ///< Primal affine direction for the correction.
+    const ConeVar& py; ///< Dual affine direction for the correction.
+    T mu;              ///< Complementarity shared by all cone blocks.
+  };
+
+  /// Accumulate cone contributions, solve once, then recover slack directions.
+  /// Only the corrector receives affine directions.
+  template <size_t idx, size_t Start, class Correction>
+  constexpr auto direction(Var&& pz_rhs, Correction affine, const auto& K,
+                           const auto& M_inv, const auto& eq,
+                           const newton::ConeColumns<ConeMat>& F,
+                           const ConeVar& rp, const Var& rd, const NuVar& req,
+                           const ConeVar& x, const ConeVar& y
+#ifdef AKREON_REPORT_OUTPUT
+                           ,
+                           PdIpmStepTrace<T, NumCones>& trace_state
 #endif
   ) const {
     if constexpr (idx >= NumCones)
@@ -163,54 +152,60 @@ struct PredictorCorrector {
       constexpr std::size_t End = Start + KiRows;
 
       using ConePoint = linalg::Vector<T, End - Start>;
-      ConePoint xk{}, yk{}, px_aff_k{}, py_aff_k{}, rpk{};
+      ConePoint xk{};
+      ConePoint yk{};
+      ConePoint rpk{};
 
       for (std::size_t i = Start, j = 0; i < End; ++i, ++j) {
         xk(j) = x(i);
         yk(j) = y(i);
-        px_aff_k(j) = px_aff(i);
-        py_aff_k(j) = py_aff(i);
         rpk(j) = rp(i);
       }
 
-      const auto [P, event] = Ki.H(xk, yk);
+      const auto& [P, event] = scaling<idx>(Ki, xk, yk);
       if (linalg::is_fatal_event(event))
         return std::tuple(std::move(pz_rhs), Step{}, event);
 
-      const auto F_blk = linalg::get_block<Start, End, 0, N>(F);
-      const auto F_blk_T = linalg::transpose(F_blk);
+      ConePoint rhs_c = yk;
+      T mu_k{};
+      if constexpr (std::same_as<Correction, Affine>) {
+        ConePoint px_aff_k{};
+        ConePoint py_aff_k{};
+        for (size_t j = 0; j < KiRows; ++j) {
+          px_aff_k(j) = affine.px(Start + j);
+          py_aff_k(j) = affine.py(Start + j);
+        }
+        // Center every block toward the same product-cone complementarity:
+        // mu_global = sum_k <x_k,y_k> / sum_k nu_k (Euclidean coordinates).
+        // A block's Jordan trace satisfies trace_k(u,v) = weight_k * <u,v>.
+        // Its reduced residual therefore uses mu_k = weight_k * mu_global
+        // with grad(x_k) = -inv(x_k). At the target, x_k circ y_k = mu_k * e_k.
+        // Orthant/PSD have weight 1; SOC has weight 2. This converts units,
+        // rather than centering each block at its own trace_k(x_k,y_k)/nu_k.
+        mu_k = affine.mu * Ki.trace_weight();
+        const auto [grad_xk, grad_event] = Ki.grad(xk);
+        if (linalg::is_fatal_event(grad_event))
+          return std::tuple(std::move(pz_rhs), Step{}, grad_event);
 
-      // Center every block toward the same product-cone complementarity:
-      // mu_global = sum_k <x_k,y_k> / sum_k nu_k (Euclidean coordinates).
-      // A block's Jordan trace satisfies trace_k(u,v) = weight_k * <u,v>.
-      // Its reduced residual therefore uses mu_k = weight_k * mu_global
-      // with grad(x_k) = -inv(x_k). At the target, x_k circ y_k = mu_k * e_k.
-      // Orthant/PSD have weight 1; SOC has weight 2. This converts units,
-      // rather than centering each block at its own trace_k(x_k,y_k)/nu_k.
-      const T barrier = std::apply(
-          [](const auto&... cones) { return (T(0) + ... + cones.nu()); }, K);
-      const T mu_global = linalg::inner_product(x, y) / barrier;
-      const T mu_k = mu_global * Ki.trace_weight();
-      const auto [grad_xk, grad_event] = Ki.grad(xk);
-      if (linalg::is_fatal_event(grad_event))
-        return std::tuple(std::move(pz_rhs), Step{}, grad_event);
-
-      const auto [affine_correction, correction_event] =
-          Ki.scaled_affine_correction(xk, P, px_aff_k, py_aff_k);
-      if (linalg::is_fatal_event(correction_event))
-        return std::tuple(std::move(pz_rhs), Step{}, correction_event);
-      ConePoint rhs_c = yk + mu_k * grad_xk + affine_correction;
-      pz_rhs = pz_rhs - F_blk_T * P.apply(rpk) - F_blk_T * rhs_c;
+        const auto [affine_correction, correction_event] =
+            Ki.scaled_affine_correction(xk, P, px_aff_k, py_aff_k);
+        if (linalg::is_fatal_event(correction_event))
+          return std::tuple(std::move(pz_rhs), Step{}, correction_event);
+        rhs_c = yk + mu_k * grad_xk + affine_correction;
+      }
+      pz_rhs = pz_rhs - F.template transpose_apply<Start>(P.apply(rpk)) -
+               F.template transpose_apply<Start>(rhs_c);
 #ifdef AKREON_REPORT_OUTPUT
-      auto& cone_trace = trace_state.corrector.cone(idx);
-      cone_trace.mu = mu_k;
+      auto& cone_trace = trace_state.cone(idx);
+      if constexpr (std::same_as<Correction, Affine>) cone_trace.mu = mu_k;
+      else cone_trace.mu = Ki.trace(xk, yk) / Ki.nu();
       cone_trace.rhs_c_norm = linalg::L2<ConePoint>()(rhs_c);
       cone_trace.pz_rhs_norm = linalg::L2<Var>()(pz_rhs);
       cone_trace.active = true;
 #endif
 
-      auto [new_pz_rhs, step, next_event] = corrector<idx + 1, End>(
-          std::move(pz_rhs), px_aff, py_aff, K, M_inv, eq, F, rp, rd, req, x, y
+      auto [new_pz_rhs, step, next_event] = direction<idx + 1, End>(
+          std::move(pz_rhs), affine, K, M_inv, eq, F, rp, rd, req, x, y
 #ifdef AKREON_REPORT_OUTPUT
           ,
           trace_state
@@ -229,11 +224,12 @@ struct PredictorCorrector {
         step.pnu = pnu_next;
       }
 
-      const auto px_local = F_blk * step.pz + rpk;
+      const auto px_local = F.template apply<Start, End>(step.pz) + rpk;
       const auto py_local = T(-1) * rhs_c - P.apply(px_local);
 
       for (std::size_t i = Start, j = 0; i < End; ++i, ++j) {
-        step.px(i) = px_local(j), step.py(i) = py_local(j);
+        step.px(i) = px_local(j);
+        step.py(i) = py_local(j);
       }
 
       return std::tuple(std::move(new_pz_rhs), std::move(step),

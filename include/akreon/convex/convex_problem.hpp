@@ -153,31 +153,13 @@ public:
           false,
           "Attempting to minimize over a var type, please use affine op, "
           "convex function, or index of var instead of raw type");
-    } else if constexpr (is_index_type_v<Atom>) {
-      const auto cb = builder.cb;
-      static constexpr std::size_t ConeN =
-          linalg::mat_cols_v<decltype(cb.map.linear_part())>;
-      static constexpr std::size_t EqN =
-          linalg::mat_cols_v<decltype(builder.eq_map.linear_part())>;
-      static constexpr std::size_t AugN = (ConeN > EqN) ? ConeN : EqN;
-      linalg::RowVector<T, AugN> c{};
-      auto b = builder.coord_map.translation()(0) + atom.map.translation()(0);
-      static constexpr std::size_t N =
-          linalg::space_dim_v<conic::builder_dom_t<Builder>>;
-      constexpr std::size_t CopyN = (N < AugN) ? N : AugN;
-      for (std::size_t i = 0; i < CopyN; ++i)
-        c(0, i) = atom.map.linear_part()(0, i);
-      const affine::AffineMap<decltype(c)> new_map(c, b);
-      const auto new_builder =
-          conic::make_builder<conic::builder_dom_t<Builder>>(
-              new_map, cb, builder.eq_map, builder.canonical_trace);
-      return ConvexProblem<decltype(new_builder), StageType::PROBLEM_SET>(
-          new_builder);
     } else {
       static constexpr CurvatureType Tag = meta_curv_v<atom_meta_t<Atom>>;
       if constexpr (Tag == CurvatureType::CONCAVE) {
         static_assert(false, "Attempting to minimize a concave function");
       } else {
+        // The objective supplies its own offset, independent of the last
+        // constraint selector. Scalar views need no auxiliary columns.
         const auto obj_builder =
             atom.template canonicalize<AtomType::CAP>(builder);
         static constexpr std::size_t ConeN =

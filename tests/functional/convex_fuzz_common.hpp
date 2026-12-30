@@ -28,6 +28,8 @@ bool valid_solution(const auto& prob, const auto& cfg, const auto& res) {
   const auto f = prob.constraint_map();
   const auto c = prob.linear_objective();
   const auto rp = f(z) - x;
+  const auto primal_cost = inner_product(c, z);
+  auto dual_cost = -inner_product(f.translation(), y);
   auto rd = transpose(f.linear_part()) * y - c;
   // Check both sides of each cone before testing the aggregate gap.
   size_t offset = 0;
@@ -48,18 +50,21 @@ bool valid_solution(const auto& prob, const auto& cfg, const auto& res) {
   auto norm = []<class V>(const V& v) { return L2<V>{}(v); };
   if constexpr (vector_dim_v<decltype(nu)> > 0) {
     const auto a = prob.equality_map();
+    dual_cost -= inner_product(a.translation(), nu);
     rd = rd - transpose(a.linear_part()) * nu;
     const auto req = a.translation() - a.linear_part() * z;
     if (!(norm(req) <= cfg.primal_feas_tol && norm(req - res.req) <= 1e-10))
       return false;
   }
   return !is_fatal_event(res.event) && res.mu >= 0 &&
-         res.mu <= cfg.duality_gap_tol &&
+         std::abs(primal_cost - dual_cost) <=
+             cfg.duality_gap_tol *
+                 std::max({1.0, std::abs(primal_cost), std::abs(dual_cost)}) &&
          std::abs(res.mu - inner_product(x, y) / degree) <= 1e-10 &&
          norm(rp) <= cfg.primal_feas_tol && norm(rd) <= cfg.dual_feas_tol &&
          norm(rp - res.rp) <= 1e-10 && norm(rd - res.rd) <= 1e-10 &&
-         std::abs(res.convex_obj - inner_product(c, z)) <= 1e-10 &&
-         std::abs(res.dual_obj + inner_product(f.translation(), y)) <= 1e-10;
+         std::abs(res.convex_obj - primal_cost) <= 1e-10 &&
+         std::abs(res.dual_obj - dual_cost) <= 1e-10;
 }
 
 // Fixed-size box LPs with pairwise upper bounds. The edge endpoints

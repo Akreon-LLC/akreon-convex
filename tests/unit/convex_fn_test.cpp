@@ -212,9 +212,8 @@ TEST_CASE("InvPos evaluates and canonicalizes affine compositions",
   constexpr linalg::Vector<double, 2> coord{0.0, 1.0};
   STATIC_REQUIRE(all_equal(as_row_vector(coord), canon_map.linear_part()));
 
-  STATIC_REQUIRE(
-      canon_cb.map ==
-      affine::AffineMap(F, Vectord<3>{constexpr_sqrt_safe(2.0), 0.0, 0.0}));
+  STATIC_REQUIRE(canon_cb.map ==
+                 affine::AffineMap(F, Vectord<3>{sqrt_or(2.0), 0.0, 0.0}));
 
   constexpr auto cones = canon_cb.cones;
   constexpr auto sz = std::tuple_size<decltype(cones)>::value;
@@ -235,9 +234,8 @@ TEST_CASE("InvPos evaluates and canonicalizes affine compositions",
 
   STATIC_REQUIRE(all_equal(as_row_vector(coord), canon_map1.linear_part()));
 
-  STATIC_REQUIRE(
-      canon_cb1.map ==
-      affine::AffineMap(F1, Vectord<3>{constexpr_sqrt_safe(2.0), 0.0, 0.0}));
+  STATIC_REQUIRE(canon_cb1.map ==
+                 affine::AffineMap(F1, Vectord<3>{sqrt_or(2.0), 0.0, 0.0}));
 
   constexpr auto cones1 = canon_cb1.cones;
   constexpr auto sz1 = std::tuple_size<decltype(cones1)>::value;
@@ -351,7 +349,7 @@ TEST_CASE("Norm evaluates and canonicalizes L1, L2 and Linf functions",
     constexpr auto norm =
         Norm<NormMeta<Space, Codom>, decltype(var), L2<Vectord<2>>>(var);
     STATIC_REQUIRE(norm.eval(Vectord<2>{}) <= eps);
-    STATIC_REQUIRE(norm.eval(Vectord<2>{1.0, 2.0}) == constexpr_sqrt_safe(5.0));
+    STATIC_REQUIRE(norm.eval(Vectord<2>{1.0, 2.0}) == sqrt_or(5.0));
 
     constexpr mat_traits<Matrix<double, 3, 3>> F_mat;
     constexpr auto F = F_mat(1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0);
@@ -598,8 +596,8 @@ TEST_CASE("Sqrt evaluates and canonicalizes affine compositions",
   using Space = Matrixd<1, 1>;
   constexpr auto x = Variable<NonnegVarMeta<Space>>();
   constexpr auto sqrt_fn = Sqrt(x);
-  STATIC_REQUIRE(sqrt_fn(Vectord<1>{0.0}) == constexpr_sqrt_safe(0.0));
-  STATIC_REQUIRE(sqrt_fn(Vectord<1>{2.0}) == constexpr_sqrt_safe(2.0));
+  STATIC_REQUIRE(sqrt_fn(Vectord<1>{0.0}) == sqrt_or(0.0));
+  STATIC_REQUIRE(sqrt_fn(Vectord<1>{2.0}) == sqrt_or(2.0));
 
   constexpr auto inv_sqrt2 = inv_sqrt2_v<double>;
   constexpr mat_traits<Matrix<double, 3, 2>> F_mat;
@@ -623,10 +621,8 @@ TEST_CASE("Sqrt evaluates and canonicalizes affine compositions",
   STATIC_REQUIRE(canon_cb.validate());
 
   constexpr auto sqrt_concave = sqrt_fn.mul<-1.0>().add(0.0);
-  STATIC_REQUIRE(sqrt_concave(Vectord<1>{0.0}) ==
-                 -1.0 * constexpr_sqrt_safe(0.0));
-  STATIC_REQUIRE(sqrt_concave(Vectord<1>{1.0}) ==
-                 -1.0 * constexpr_sqrt_safe(1.0));
+  STATIC_REQUIRE(sqrt_concave(Vectord<1>{0.0}) == -1.0 * sqrt_or(0.0));
+  STATIC_REQUIRE(sqrt_concave(Vectord<1>{1.0}) == -1.0 * sqrt_or(1.0));
 
   constexpr auto F1 = F_mat(0.0, -1.0, -inv_sqrt2, 0.0, inv_sqrt2, 0.0);
   constexpr auto builder1 = sqrt_concave.canonicalize<AtomType::FN>(builder);

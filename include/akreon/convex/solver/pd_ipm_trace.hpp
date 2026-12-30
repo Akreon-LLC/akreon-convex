@@ -25,7 +25,7 @@ namespace convex {
  */
 template <linalg::Field T>
 struct ConeStepTrace {
-  T mu{};          ///< Local normalized duality gap for this cone.
+  T mu{};          ///< Local barrier-normalized complementarity for this cone.
   T rhs_c_norm{};  ///< ||rhs_c||_2 in this cone block.
   T pz_rhs_norm{}; ///< ||pz_rhs||_2 after this cone contribution.
   bool active{};   ///< Set true when this cone was touched/populated.
@@ -78,7 +78,7 @@ struct PdIpmIterTrace {
   constexpr void reset() { *this = {}; }
 
   /** @brief public member vars */
-  T mu{};       ///< Normalized duality gap for the full iterate.
+  T mu{};       ///< Barrier-normalized complementarity for the full iterate.
   T alpha_x{};  ///< Max primal cone step.
   T alpha_y{};  ///< Max dual cone step.
   T rd_norm{};  ///< ||dual residual||_2.

@@ -2,7 +2,7 @@
 
 Header-only C++26 convex modeling and optimization, built on [akreon-linalg](https://github.com/Akreon-LLC/akreon-linalg).
 
-[Documentation](https://akreon-llc.github.io/akreon-convex/) · [Architecture](docs/ARCHITECTURE.md) · [Supported capabilities](docs/ROADMAP.md) · [C++ example](examples/consumer/main.cpp) · [Releases](https://github.com/Akreon-LLC/akreon-convex/releases)
+[Documentation](https://akreon-llc.github.io/akreon-convex/) · [Architecture](docs/ARCHITECTURE.md) · [Supported capabilities](docs/ROADMAP.md) · [C++ example](examples/consumer/main.cpp) · [Benchmarks](benchmarks/README.md) · [Releases](https://github.com/Akreon-LLC/akreon-convex/releases)
 
 [![DOI](https://zenodo.org/badge/1024451979.svg)](https://doi.org/10.5281/zenodo.23485482)
 
@@ -18,6 +18,26 @@ Typed variables, DCP expressions, objectives, and constraints are canonicalized 
 | Mixed-integer optimization | Planned |
 
 An atom or canonicalization rule alone does not establish solver support. See the [roadmap](docs/ROADMAP.md) for limits.
+
+## PD-IPM stopping rule
+
+For an interior iterate, `OPTIMAL` requires all five normalized residuals to meet their limits. Each residual must be at most its tolerance times the listed scale. Tolerances must be finite and positive.
+
+| Residual | Scale | Tolerance |
+|---|---|---|
+| Cone equation norm | max(1, ‖g‖₂) | `primal_feas_tol` |
+| Equality equation norm | max(1, ‖b‖₂) | `primal_feas_tol` |
+| Stationarity norm | max(1, ‖c‖₂) | `dual_feas_tol` |
+| Complementarity per cone block | max(1, ‖xₖ‖₂ ‖yₖ‖₂) | `duality_gap_tol` |
+| Absolute canonical objective gap | max(1, abs(primal cost), abs(dual cost)) | `duality_gap_tol` |
+
+Symmetric cones use ‖xₖ ∘ yₖ‖₂. Asymmetric cones use the absolute pairing. The unit floor lets the residual decrease as one slack approaches zero. A feasible iterate can have `gap_min` set and remain `PRIMAL_DUAL_FEASIBLE` if a block exceeds the limit. The barrier parameter μ still controls centering.
+
+The orthant uses componentwise multiplication. For SOC points (u,t) and (v,s), the Jordan product includes the direction error su + tv alongside the scalar pairing. For PSD matrices X and Y, the L2 norm in orthonormal `svec` coordinates gives ‖(XY + YX)/2‖F. This catches off-diagonal errors that tr(XY) can miss. For lifted QPs, the [benchmark](benchmarks/README.md) independently checks stationarity in the original variables.
+
+Once stationarity meets the scaled dual tolerance, the solver checks whether the full blended Newton direction would violate it. If so, it uses the existing factors for one iterative refinement step before backtracking. The correction must reduce the stationarity defect and keep the equality defect within tolerance or no larger than before. The accepted iterate still undergoes the usual feasibility and complementarity checks.
+
+After primal and dual feasibility, the solver adapts the predictor weight using the larger of the normalized gap and worst block complementarity, r. For consecutive feasible iterates above tolerance ε, the next predictor weight is ln(2) × (1 − min(1, r / r_prev) × ε / r). Slow progress near the threshold gives the centering direction more weight. Losing feasibility resets the weight to ln(2). Backtracking still contracts by ln(2).
 
 ## Example
 
@@ -72,12 +92,12 @@ provided by the Linalg dependency.
 
 ## Dependency management
 
-Convex requires Linalg `v0.2.1` or newer for native runtime square roots.
+Convex requires Linalg `v0.4.3` or newer for the scalar square-root API and symmetric Woodbury factorization.
 When reusing a build directory, check any cached `AKREON_LINALG_GIT_TAG`
 or local checkout override. Use a fresh build directory for the default pin.
 
 When a parent project already defines `Akreon::Linalg`, Convex reuses that
-target. Select Linalg v0.2.1 or newer in the parent as well. For example,
+target. Select Linalg v0.4.3 or newer in the parent as well. For example,
 when testing a local Convex checkout from Control, set both
 `FETCHCONTENT_SOURCE_DIR_AKREON_CONVEX` and `FETCHCONTENT_SOURCE_DIR_AKREON_LINALG`.
 
@@ -85,7 +105,7 @@ Otherwise, dependency resolution follows this precedence:
 
 1. Explicit local source checkout using `FETCHCONTENT_SOURCE_DIR_AKREON_LINALG`.
 2. Installed `AkreonLinalg` CMake package through `CMAKE_PREFIX_PATH`.
-3. CMake FetchContent using the pinned upstream `v0.2.2` release.
+3. CMake FetchContent using the pinned upstream `v0.4.3` release.
 
 Users may override the upstream repository or revision using `AKREON_LINALG_GIT_REPOSITORY` and `AKREON_LINALG_GIT_TAG`.
 

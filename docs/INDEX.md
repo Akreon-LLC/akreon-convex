@@ -4,6 +4,8 @@ Typed convex modeling, conic canonicalization, and primal-dual optimization in C
 
 ## Start here
 
+- [Performance benchmarks](https://akreon.ai/akreon-convex/benchmarks/) compare solver costs with Clarabel and modeling workflows with CVXPY.
+
 - [Build, install, and examples](https://github.com/Akreon-LLC/akreon-convex#readme)
 - [Architecture](ARCHITECTURE.md) follows a model from expressions to solver results.
 - [Newton systems](NEWTON_SYSTEMS.md) explains primal and Schur storage selection.

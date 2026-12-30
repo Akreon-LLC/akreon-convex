@@ -1161,3 +1161,51 @@ TEST_CASE("Atom type does not determine column ownership", "[convex_prob]") {
   STATIC_REQUIRE(fn.cb.map.linear_part()(3, 2) == 0.0);
   STATIC_REQUIRE(fn.cb.map.linear_part()(3, 3) == 1.0);
 }
+
+TEST_CASE("Weighted projections compose the affine row without a lift",
+          "[convex_vars]") {
+  using Space = Matrixd<1, 2>;
+  constexpr Variable<VarMeta<Space>> x;
+  constexpr auto A = mat_traits<Matrixd<2, 2>>{}(2., 4., 1., 3.);
+  constexpr auto y = x.mul(A).add(Vectord<2>{4., -2.});
+  constexpr Vectord<2> q{-1., 2.};
+  constexpr auto view = y.dot(q);
+  STATIC_REQUIRE(is_index_type_v<decltype(view)>);
+  STATIC_REQUIRE(y.dot(Vectord<2>{0., 1.}).map == y(1).map);
+  STATIC_REQUIRE(make_weighted_sum(q, y).map == view.map);
+  STATIC_REQUIRE(view.map.linear_part() == as_row_vector(Vectord<2>{0., 2.}));
+  STATIC_REQUIRE(view.map.translation()(0) == -8.);
+  STATIC_REQUIRE(view.mul<2.>().map.translation()(0) == -16.);
+
+  constexpr auto feasible =
+      make_problem(x).in_set(Polyhedron(A, Vectord<2>{1., 2.}, x));
+  constexpr auto lo = feasible.minimize(view);
+  constexpr auto hi = feasible.maximize(make_weighted_sum(q, y));
+  STATIC_REQUIRE(lo.linear_objective() == Vectord<2>{0., 2.});
+  STATIC_REQUIRE(hi.linear_objective() == Vectord<2>{0., -2.});
+  STATIC_REQUIRE(lo.builder.coord_map.translation()(0) == -8.);
+  STATIC_REQUIRE(hi.builder.coord_map.translation()(0) == 8.);
+  STATIC_REQUIRE(std::tuple_size_v<decltype(lo.constraint_cones())> == 1);
+
+  constexpr Variable<NonnegVarMeta<Space>> positive;
+  using Signed = decltype(positive.dot(q));
+  STATIC_REQUIRE(dom_vartype_v<meta_codom_t<atom_meta_t<Signed>>> ==
+                 VarType::FREE);
+}
+
+TEST_CASE("Variable transformations include the affine offset",
+          "[convex_vars]") {
+  constexpr Variable<VarMeta<Matrixd<1, 2>>> x;
+  constexpr auto A = mat_traits<Matrixd<2, 2>>{}(2., 4., 1., 3.);
+  constexpr auto M = mat_traits<Matrixd<2, 2>>{}(1., 2., -3., 4.);
+  constexpr Vectord<2> b{4., -2.};
+  constexpr auto y = x.mul(A).add(b);
+  STATIC_REQUIRE(y.mul(M).map == x.mul(M * A).add(M * b).map);
+  STATIC_REQUIRE(y.mul(-2.).map == x.mul(-2. * A).add(-2. * b).map);
+  constexpr auto D = mat_traits<Matrixd<2, 2>>{}(-2., 0., 0., 0.);
+  STATIC_REQUIRE(y.scale(Vectord<2>{-2., 0.}).map == y.mul(D).map);
+
+  constexpr Variable<NonnegVarMeta<Matrixd<1, 2>>> positive;
+  using Scaled = decltype(positive.scale(b));
+  STATIC_REQUIRE(Scaled::CodomSign == VarType::FREE);
+}

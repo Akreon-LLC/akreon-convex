@@ -1,6 +1,9 @@
+# Copyright © 2025-2026 Akreon LLC
+# SPDX-License-Identifier: Apache-2.0
+
 if(AKREON_CONVEX_ENABLE_SANITIZERS)
   if(NOT TARGET Akreon::LinalgSanitizers)
-    message(FATAL_ERROR "AKREON_CONVEX_ENABLE_SANITIZERS requires Akreon::LinalgSanitizers from Linalg v0.2.1 or later. Use FETCHCONTENT_SOURCE_DIR_AKREON_LINALG or update the installed Linalg package.")
+    message(FATAL_ERROR "AKREON_CONVEX_ENABLE_SANITIZERS requires Akreon::LinalgSanitizers from Linalg v0.4.2 or later. Use FETCHCONTENT_SOURCE_DIR_AKREON_LINALG or update the installed Linalg package.")
   endif()
   if(NOT CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$" OR
       CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
@@ -37,6 +40,11 @@ if(BUILD_UNIT_TESTS)
   target_link_libraries(cone_test PRIVATE Akreon::Convex Akreon::ConvexTestSupport Catch2::Catch2WithMain)
   akreon_test_options(cone_test)
   add_test(NAME cone_test COMMAND cone_test)
+
+  add_executable(complementarity_test unit/complementarity_test.cpp)
+  target_link_libraries(complementarity_test PRIVATE Akreon::Convex Akreon::ConvexTestSupport Catch2::Catch2WithMain)
+  akreon_test_options(complementarity_test)
+  add_test(NAME complementarity_test COMMAND complementarity_test)
 
   add_executable(convex_fn_test unit/convex_fn_test.cpp)
   target_link_libraries(convex_fn_test PRIVATE Akreon::Convex Akreon::ConvexTestSupport Catch2::Catch2WithMain)

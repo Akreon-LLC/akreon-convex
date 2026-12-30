@@ -22,8 +22,11 @@ namespace config {
  */
 template <linalg::Real T>
 struct RegularizationConfig {
-  T global_eps{1e-12}; ///< tikhonov reg applied to full schur kkt
-  T eq_eps{1e-8};      ///< tikhonov reg applied to only weak equality dir
+  /// Default primal diagonal shift coefficient before equality elimination.
+  T global_eps{1e-12};
+  /// Replaces global_eps when column j of the equality matrix A is nonzero and
+  /// |M(j,j)| < eq_eps * max(1, max_i |M(i,i)|) for the full primal block M.
+  T eq_eps{1e-8};
 };
 
 /**
@@ -33,10 +36,17 @@ template <linalg::Real T>
 struct PrimalDualIPMConfig {
   std::size_t steps{PD_IPM_STEPS}; ///< total number of iter
   std::size_t backtrack_steps{64}; ///< total number of backtracking steps
-  T primal_feas_tol{1e-5};         ///< tolerance for primal feasbility
-  T dual_feas_tol{1e-5};           ///< tolerance for dual feasbility
-  T duality_gap_tol{1e-5};         ///< tolerance for complementarity
-  T Delta{2 * linalg::ln2_v<T>};   ///< relative neighborhood around F(Beta)
+  /// Cone and equality stopping thresholds multiply this tolerance by
+  /// max(1, L2(g)) and max(1, L2(b)), respectively. Absolute in line search.
+  T primal_feas_tol{1e-5};
+  /// Stationarity uses max(1, L2(c)) as multiplier. Absolute in line search.
+  T dual_feas_tol{1e-5};
+  /// Shared limit for the normalized canonical objective gap and each
+  /// normalized cone complementarity residual.
+  T duality_gap_tol{1e-5};
+  /// Proximity limit is beta + Delta per cone. For nonnegative orthants
+  /// multiply that limit by max(1, number of entries / 16).
+  T Delta{2 * linalg::ln2_v<T>};
   FactorConfig<T> schur{.tol = T(1e-12),
                         .floor_eps = T(1e-14)}; ///< Schur Factor Config
   RegularizationConfig<T> reg;                  ///< Regularization config

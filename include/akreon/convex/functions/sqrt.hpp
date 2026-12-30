@@ -107,9 +107,9 @@ struct Sqrt : Atom<Meta, Sqrt<Meta, Child>, Child> {
     AK_ASSERT(x(0) >= T(0) && "sqrt atom expects R+ input");
 
     if constexpr (Tag == CurvatureType::CONCAVE) {
-      return alpha * linalg::constexpr_sqrt_safe(x(0)) + beta;
+      return alpha * linalg::sqrt_or(x(0)) + beta;
     } else {
-      return T(-1) * alpha * linalg::constexpr_sqrt_safe(x(0)) + beta;
+      return T(-1) * alpha * linalg::sqrt_or(x(0)) + beta;
     }
   }
 

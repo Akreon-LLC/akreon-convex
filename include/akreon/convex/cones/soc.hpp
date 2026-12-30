@@ -5,8 +5,11 @@
 
 #pragma once
 
+#include <limits>
+
 #include "akreon/linalg/constants.hpp"
 #include "cone.hpp"
+#include "akreon/linalg/operator/quadratic_rep.hpp"
 
 namespace conic {
 
@@ -130,11 +133,25 @@ struct SecondOrderCone
   using ConeBase = Cone<Slack, SecondOrderCone<Slack>, ConeType::SYMMETRIC>;
 
   /// @brief helpers to get T and M
-  using ConeBase::eps;
   using ConeBase::M;
   using typename ConeBase::HessianMat;
   using typename ConeBase::T;
 
+private:
+  /// Use scaled accumulation when spatial squares overflow or lose precision
+  /// in the subnormal range. Preserve NaNs for the strict membership check.
+  static constexpr T spatial_norm(const Slack& x) {
+    const auto v = std::get<0>(linalg::splice<M - 1>(x));
+    if !consteval {
+      const T squared = linalg::inner_product(v, v);
+      if (squared >= std::numeric_limits<T>::min() &&
+          squared <= std::numeric_limits<T>::max())
+        return linalg::sqrt_or(squared);
+    }
+    return linalg::L2<decltype(v)>()(v);
+  }
+
+public:
   /**
    * @brief default interior point
    *
@@ -161,10 +178,7 @@ struct SecondOrderCone
    * @return bool
    */
   constexpr bool in_cone_impl(const Slack& x) const {
-    T res{};
-    for (std::size_t i = 0; i < M - 1; ++i) res += x(i) * x(i);
-    res = linalg::constexpr_sqrt_safe(res);
-    return res < x(M - 1);
+    return spatial_norm(x) < x(M - 1);
   }
 
   /**
@@ -234,23 +248,21 @@ struct SecondOrderCone
     const auto b = T(2) * (t * dt - linalg::inner_product(var, dvar));
     const auto c = t * t - linalg::inner_product(var, var);
 
-    if (linalg::constexpr_abs(a) <= eps) {
-      if (b < T(0)) alpha = std::min(alpha, -c / b);
-    } else {
-      const T disc = b * b - T(4) * a * c;
-      if (disc > T(0)) {
-        const T s = linalg::constexpr_sqrt_safe(disc);
-        const T inv2a = T(1) / (T(2) * a);
-        const T r1 = (-b - s) * inv2a;
-        const T r2 = (-b + s) * inv2a;
-
-        /// (dakre) take smallest positive root (first boundary hit from
-        /// alpha=0)
-        T hit = T(1);
-        if (r1 > T(0)) hit = std::min(hit, r1);
-        if (r2 > T(0)) hit = std::min(hit, r2);
-
-        alpha = std::min(alpha, hit);
+    // Normalize the polynomial before forming the discriminant. Compute
+    // the second root from the product to avoid subtracting close values.
+    const T scale =
+        std::max({linalg::constexpr_abs(a), linalg::constexpr_abs(b),
+                  linalg::constexpr_abs(c)});
+    if (scale > T(0)) {
+      const T an = a / scale;
+      const T bn = b / scale;
+      const T cn = c / scale;
+      const T disc = bn * bn - T(4) * an * cn;
+      if (disc >= T(0)) {
+        const T s = linalg::sqrt_or(disc);
+        const T q = -T(0.5) * (bn + (bn < T(0) ? -s : s));
+        if (an != T(0) && q / an > T(0)) alpha = std::min(alpha, q / an);
+        if (q != T(0) && cn / q > T(0)) alpha = std::min(alpha, cn / q);
       }
     }
 
@@ -450,9 +462,15 @@ struct SecondOrderCone
     for (std::size_t i = 0; i < M - 1; ++i) adj_v(i) = T(-1) * v(i);
     adj_v(M - 1) = t;
 
-    const auto det = t * t - linalg::inner_product(v, v);
-    if (std::isnan(det) || linalg::constexpr_abs(det) <= eps)
-      return std::tuple((T(1) / eps) * adj_v,
+    const T spatial_sq = linalg::inner_product(v, v);
+    const T det = t * t - spatial_sq;
+    // The determinant has squared slack units. Only guard cancellation
+    // relative to the terms being subtracted.
+    const T floor = std::max(std::numeric_limits<T>::min(),
+                             std::numeric_limits<T>::epsilon() *
+                                 std::max(t * t, spatial_sq));
+    if (std::isnan(det) || linalg::constexpr_abs(det) <= floor)
+      return std::tuple((T(1) / floor) * adj_v,
                         linalg::NumericalEvent::NUMERICAL_SAFEGUARD);
 
     const auto res = (T(1) / det) * adj_v;
@@ -465,37 +483,23 @@ struct SecondOrderCone
   }
 
   /**
-   * @brief sqrt
+   * @brief Compute the Jordan square root of a Lorentz cone point.
    *
-   * Jordan Square Root
-   * lam1 = t + ||v||_2, lam2 = t - ||v||_2
-   * x^{1/2} = frac{sqrt(lam1) + sqrt(lam2)}{2}e + frac{sqrt(lam1) -
-   * sqrt(lam2)}{2}u
+   * Rationalizing the difference of eigenvalue roots gives the spatial
+   * component v / (sqrt(lam1) + sqrt(lam2)). This preserves small spatial
+   * coordinates without dividing by their norm.
    *
-   * @param x (slack vector)
-   *
-   * @return sqrt(x)
+   * @param x Cone point with the scalar coordinate last.
+   * @return Principal Jordan square root, including zero at the origin.
    */
   constexpr auto sqrt(const Slack& x) const {
-    const auto v = std::get<0>(linalg::splice<M - 1>(x));
-    const auto v_norm = linalg::L2<decltype(v)>()(v);
-
-    const auto lambdas = eigs(x);
-    const auto lam1 = std::get<0>(lambdas);
-    const auto lam2 = std::get<1>(lambdas);
-
-    const auto alpha = T(0.5) * (linalg::constexpr_sqrt_safe(lam1) +
-                                 linalg::constexpr_sqrt_safe(lam2));
-    const auto beta = T(0.5) * (linalg::constexpr_sqrt_safe(lam1) -
-                                linalg::constexpr_sqrt_safe(lam2));
-
-    Slack v_zero{};
-    for (std::size_t i = 0; i < M - 1; ++i) v_zero(i) = v(i);
-
-    auto x_sqrt = alpha * e_impl();
-    if (v_norm > eps) x_sqrt = x_sqrt + beta * (T(1) / v_norm) * v_zero;
-
-    return x_sqrt;
+    const auto [lam1, lam2] = eigs(x);
+    const T sum = linalg::sqrt_or(lam1) + linalg::sqrt_or(lam2);
+    Slack result{};
+    if (sum == T(0)) return result;
+    for (size_t i = 0; i < M - 1; ++i) result(i) = x(i) / sum;
+    result(M - 1) = T(0.5) * sum;
+    return result;
   }
 
   /**
@@ -508,10 +512,8 @@ struct SecondOrderCone
    * @return tuple(lam1,lam2)
    */
   constexpr auto eigs(const Slack& x) const {
-    const auto v = std::get<0>(linalg::splice<M - 1>(x));
     const auto t = x(M - 1);
-
-    const auto v_norm = linalg::L2<decltype(v)>()(v);
+    const auto v_norm = spatial_norm(x);
     const auto lam1 = t + v_norm;
     const auto lam2 = t - v_norm;
 
@@ -519,4 +521,76 @@ struct SecondOrderCone
   }
 };
 
+/**
+ * @brief Lorentz quadratic representation with the scalar coordinate last.
+ *
+ * @tparam V Vector type for Lorentz coordinates.
+ */
+template <linalg::VectorContainer V>
+struct LorentzScaling {
+  using T = linalg::vector_element_t<V>;
+  static constexpr size_t N = linalg::vector_dim_v<V>;
+
+  /// Argument of P(x), with the scalar coordinate last.
+  V x;
+
+  /// Cached determinant x(N-1)² minus the squared spatial norm.
+  /// Reconstruct the operator whenever x changes.
+  T det;
+
+  /**
+   * @brief Compute the Lorentz determinant for this scaling point.
+   *
+   * @param point Argument of the quadratic representation, scalar last.
+   */
+  constexpr explicit LorentzScaling(const V& point) : x(point) {
+    T norm2{};
+    for (size_t k = 0; k < N - 1; ++k) norm2 += x(k) * x(k);
+    det = x(N - 1) * x(N - 1) - norm2;
+  }
+
+  /**
+   * @brief Extract the signed diagonal term of P(x) before adding 2xxᵀ.
+   *
+   * @param k Zero-based cone coordinate.
+   * @pre k is less than N.
+   *
+   * @return det for spatial coordinates and -det for the scalar coordinate.
+   */
+  constexpr T diagonal(size_t k) const { return k == N - 1 ? -det : det; }
+
+  /**
+   * @brief Apply the Lorentz quadratic representation P(x).
+   *
+   * @param y Vector in Lorentz coordinates, scalar last.
+   *
+   * @return det(x) diag(I,-1)y + 2x(xᵀy).
+   */
+  constexpr V apply(const V& y) const {
+    const T a = T(2) * linalg::inner_product(x, y);
+    V result{};
+    for (size_t k = 0; k < N - 1; ++k) result(k) = det * y(k) + a * x(k);
+    result(N - 1) = a * x(N - 1) - det * y(N - 1);
+    return result;
+  }
+};
+
+/**
+ * @brief Cache the inverse scaling point and its Lorentz determinant.
+ *
+ * @tparam M Hessian matrix type.
+ * @tparam V Cone coordinate vector type.
+ *
+ * @param result Quadratic representation and numerical event from H().
+ *
+ * @return Cached operator for this scaling point and the original event.
+ */
+template <linalg::SquareMatrix M, linalg::VectorContainer V>
+constexpr auto cache_scaling(
+    std::tuple<linalg::QuadraticRep<M, conic::SOCCirc<V>>,
+               linalg::NumericalEvent>
+        result) {
+  const auto& [p, event] = result;
+  return std::tuple{LorentzScaling{p.x}, event};
+}
 } // namespace conic

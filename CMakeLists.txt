@@ -1,3 +1,6 @@
+# Copyright © 2025-2026 Akreon LLC
+# SPDX-License-Identifier: Apache-2.0
+
 cmake_minimum_required(VERSION 3.30)
 project(AkreonConvex VERSION 0.2.1 LANGUAGES CXX)
 option(BUILD_UNIT_TESTS "Build Catch2 unit tests" ${PROJECT_IS_TOP_LEVEL})
@@ -47,4 +50,10 @@ if(PROJECT_IS_TOP_LEVEL AND CLANG_FORMAT_BIN)
   file(GLOB_RECURSE format_files CONFIGURE_DEPENDS include/*.hpp tests/*.cpp tests/*.hpp test-support/*.hpp examples/*.cpp)
   add_custom_target(clang_format_check COMMAND ${CLANG_FORMAT_BIN} --dry-run --Werror ${format_files} VERBATIM)
   add_custom_target(clang_format_fix COMMAND ${CLANG_FORMAT_BIN} -i ${format_files} VERBATIM)
+endif()
+
+option(AKREON_CONVEX_BUILD_BENCHMARKS "Build seeded solver benchmarks" OFF)
+if(AKREON_CONVEX_BUILD_BENCHMARKS)
+  enable_testing()
+  add_subdirectory(benchmarks)
 endif()

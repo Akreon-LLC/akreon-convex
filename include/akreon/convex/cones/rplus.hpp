@@ -5,6 +5,8 @@
 
 #pragma once
 
+#include <limits>
+
 #include "cone.hpp"
 #include "akreon/linalg/operator/quadratic_rep.hpp"
 
@@ -54,6 +56,12 @@ struct NonnegOrthantCone
   using typename ConeBase::HessianMat;
   using typename ConeBase::T;
 
+private:
+  /// Bound reciprocal curvature by the same unit-scale limit as NT scaling.
+  static constexpr T reciprocal_floor =
+      std::numeric_limits<T>::epsilon() * std::numeric_limits<T>::epsilon();
+
+public:
   /**
    * @brief default interior point
    *
@@ -157,7 +165,7 @@ struct NonnegOrthantCone
     Slack w_inv{};
     bool safeguarded = false;
     for (std::size_t i = 0; i < M; ++i) {
-      const T wi_safe = std::max(w(i), eps);
+      const T wi_safe = std::max(w(i), std::numeric_limits<T>::epsilon());
       safeguarded = safeguarded || (wi_safe != w(i));
       w_inv(i) = T(1) / wi_safe;
     }
@@ -183,7 +191,7 @@ struct NonnegOrthantCone
     Slack dx{};
     bool safeguarded = false;
     for (std::size_t i = 0; i < M; ++i) {
-      const T xi_safe = std::max(x(i), eps);
+      const T xi_safe = std::max(x(i), reciprocal_floor);
       safeguarded = safeguarded || (xi_safe != x(i));
       dx(i) = T(-1) / xi_safe;
     }
@@ -223,10 +231,17 @@ struct NonnegOrthantCone
     Slack w{};
     bool safeguarded{false};
     for (std::size_t i = 0; i < M; ++i) {
-      const T x_safe = std::max(x(i), eps);
-      const T y_safe = std::max(y(i), eps);
+      // Bound w and its reciprocal by 1 / machine epsilon. Since w is
+      // sqrt(x/y), the corresponding relative input floor is epsilon².
+      constexpr T precision = std::numeric_limits<T>::epsilon();
+      const T scale = std::max(x(i), y(i));
+      const T floor = std::max(std::numeric_limits<T>::min(),
+                               scale * (precision * precision));
+      const T x_safe = std::max(x(i), floor);
+      const T y_safe = std::max(y(i), floor);
       safeguarded = safeguarded || (x_safe != x(i)) || (y_safe != y(i));
-      w(i) = linalg::constexpr_sqrt_safe(x_safe / y_safe);
+      const T ratio = x_safe / y_safe;
+      w(i) = linalg::sqrt_or(ratio);
     }
     return std::tuple(w, safeguarded
                              ? linalg::NumericalEvent::NUMERICAL_SAFEGUARD
@@ -264,7 +279,7 @@ struct NonnegOrthantCone
     Slack correction{};
     bool safeguarded = false;
     for (std::size_t i = 0; i < M; ++i) {
-      const T xi_safe = std::max(x(i), eps);
+      const T xi_safe = std::max(x(i), reciprocal_floor);
       safeguarded = safeguarded || (xi_safe != x(i));
       correction(i) = px(i) * py(i) * (T(1) / xi_safe);
     }
@@ -301,7 +316,7 @@ struct NonnegOrthantCone
     Slack res{};
     bool safeguarded = false;
     for (std::size_t i = 0; i < M; ++i) {
-      const T xi_safe = std::max(x(i), eps);
+      const T xi_safe = std::max(x(i), reciprocal_floor);
       safeguarded = safeguarded || (xi_safe != x(i));
       res(i) = T(1) / xi_safe;
     }
@@ -319,22 +334,76 @@ struct NonnegOrthantCone
    * @return gamma_F
    */
   constexpr auto gamma_F_impl(const Slack& x, const Slack& y) const {
+    // Normalize each product by its mean before taking logarithms. A
+    // common scaling of all pairs must leave the proximity unchanged.
+    const T mean = linalg::inner_product(x, y) / nu_impl();
+    const T floor = std::numeric_limits<T>::min();
+    if (!std::isfinite(mean) || !(mean > T(0)))
+      return std::tuple(T(0), linalg::NumericalEvent::NONFINITE_SOLUTION);
+    const T denominator = std::max(mean, floor);
+    bool safeguarded = mean != denominator;
     T res{};
-    bool safeguarded = false;
     for (std::size_t i = 0; i < M; ++i) {
-      const auto xy_safe = std::max(x(i) * y(i), eps);
-      safeguarded = safeguarded || (xy_safe != x(i) * y(i));
-      res += linalg::constexpr_ln_safe(xy_safe, eps);
+      const T ratio = (x(i) * y(i)) / denominator;
+      safeguarded = safeguarded || ratio < floor;
+      // The portable logarithm reduces at most 64 binary exponents.
+      // Bring extreme ratios into that range without losing their penalty.
+      T reduced = std::max(ratio, floor);
+      while (reduced < T(0x1p-64)) {
+        reduced *= T(0x1p64);
+        res += T(64) * linalg::ln2_v<T>;
+      }
+      res -= linalg::constexpr_ln_safe(reduced);
     }
-    const auto xTy_safe =
-        std::max(linalg::inner_product(x, y), eps) / nu_impl();
-    safeguarded =
-        safeguarded || (xTy_safe * nu_impl() != linalg::inner_product(x, y));
-    res = nu_impl() * linalg::constexpr_ln_safe(xTy_safe, eps) - res;
     return std::tuple(res, safeguarded
                                ? linalg::NumericalEvent::NUMERICAL_SAFEGUARD
                                : linalg::NumericalEvent::NONE);
   }
 };
 
+/**
+ * @brief Diagonal quadratic representation of the nonnegative orthant.
+ *
+ * @tparam V Vector type for orthant coordinates.
+ */
+template <linalg::VectorContainer V>
+struct OrthantScaling {
+  /// Squared inverse scaling coordinates shared by assembly and both
+  /// directions.
+  V weights;
+
+  /**
+   * @brief Apply the cached orthant scaling.
+   *
+   * @param y Vector in orthant coordinates.
+   *
+   * @return Componentwise product of the squared inverse scaling point and y.
+   */
+  constexpr V apply(const V& y) const {
+    V result{};
+    for (size_t k = 0; k < linalg::vector_dim_v<V>; ++k)
+      result(k) = weights(k) * y(k);
+    return result;
+  }
+};
+
+/**
+ * @brief Cache the squared coordinates of the inverse scaling point.
+ *
+ * @tparam M Hessian matrix type.
+ * @tparam V Cone coordinate vector type.
+ *
+ * @param result Quadratic representation and numerical event from H().
+ *
+ * @return Cached operator for this scaling point and the original event.
+ */
+template <linalg::SquareMatrix M, linalg::VectorContainer V>
+constexpr auto cache_scaling(
+    std::tuple<linalg::QuadraticRep<M, conic::RplusCirc<V>>,
+               linalg::NumericalEvent>
+        result) {
+  auto& [p, event] = result;
+  for (size_t k = 0; k < linalg::mat_rows_v<M>; ++k) p.x(k) *= p.x(k);
+  return std::tuple{OrthantScaling{p.x}, event};
+}
 } // namespace conic

@@ -25,7 +25,7 @@ struct WeightedSum {
   using Vec = linalg::Vector<T, N>;
 
   /**
-   * @brief operator overload
+   * @brief Build the linear expression qᵀx from weighted coordinates.
    *
    * @param q in R^n
    * @param x in R^n (var)
@@ -40,10 +40,7 @@ struct WeightedSum {
         std::same_as<dom_space_t<meta_codom_t<atom_meta_t<Var>>>, Space>,
         "Invalid q^T x operator mismatch on vector types");
 
-    const auto W = linalg::make_diag(q);
-    const auto weighted_x = x.mul(W);
-    const auto vars = weighted_x.split();
-    return std::apply([](const auto&... cs) { return Sum(cs...); }, vars);
+    return x.dot(q);
   }
 };
 
