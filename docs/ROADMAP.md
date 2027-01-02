@@ -31,6 +31,20 @@ Evaluation/canonicalization tests do not establish solver support. Both asymmetr
 cones still have placeholder step-length routines and incomplete solver operations.
 `GeoMean` currently emits a power cone, not an alternative SOC reformulation.
 
+## Model scaling
+
+For now, callers should choose representative scales for variables, constraints
+and costs before building a problem. The quarter-car disturbance rejection
+example in Akreon Control uses characteristic displacement, velocity and force
+scales to express the dynamics in dimensionless coordinates. Keep performance
+weights consistent with the intended physical objective and convert solutions
+back to physical units before checking accuracy.
+
+Automatic equilibration remains an open improvement. Scaling the entire
+objective by a positive constant preserves the minimizer but changes the units
+of dual multipliers, stationarity and complementarity. Revisit absolute
+tolerances when changing these units.
+
 ## Remaining work
 
 - **QCQP:** expand tests combining convex quadratic objectives with multiple

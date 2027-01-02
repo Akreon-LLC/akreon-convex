@@ -1,0 +1,19 @@
+# Copyright © 2026 Akreon LLC
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "convex-reference"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+serde_json = { version = "1", features = ["float_roundtrip"] }
+libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+clarabel = { version = "0.11.1", features = ["sdp-accelerate"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+clarabel = { version = "0.11.1", features = ["sdp-openblas"] }
+openblas-src = { version = "0.10", features = ["system"] }

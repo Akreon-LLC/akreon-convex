@@ -6,9 +6,10 @@
 #pragma once
 
 #include "cone.hpp"
+#include "akreon/linalg/operator/quadratic_rep.hpp"
 #include "akreon/linalg/space/symmetric_matrix_space.hpp"
-#include "akreon/linalg/operator/matrix_inverse.hpp"
-#include "akreon/linalg/operator/matrix_sqrt.hpp"
+#include "akreon/linalg/function/matrix_inverse.hpp"
+#include "akreon/linalg/function/matrix_sqrt.hpp"
 
 namespace conic {
 
@@ -316,28 +317,38 @@ struct PositiveSemidefiniteCone
    * @return gamma_F
    */
   constexpr auto gamma_F_impl(const Slack& x, const Slack& y) const {
-    const auto X = linalg::make_smat<N, Slack>(x);
-    const auto Y = linalg::make_smat<N, Slack>(y);
-
-    const auto [X_sqrt, X_inv_sqrt, event] =
-        linalg::MatrixSqrt<decltype(X)>()(X);
-    if (event != linalg::NumericalEvent::NONE) return std::tuple(T(0), event);
-    (void)X_inv_sqrt;
-
+    // Independent positive rescalings cancel in gamma. Normalize before
+    // LDL so a small overall magnitude is distinct from a weak pivot.
+    const auto normalize = [](Slack point) {
+      T scale{};
+      for (const auto value : point)
+        scale = std::max(scale, linalg::constexpr_abs(value));
+      if (scale > T(0))
+        for (std::size_t j = 0; j < linalg::vector_dim_v<Slack>; ++j)
+          point(j) /= scale;
+      return linalg::make_smat<N, Slack>(point);
+    };
+    const auto X = normalize(x);
+    const auto Y = normalize(y);
     const auto ldl_X = linalg::LDL(X);
     const auto ldl_Y = linalg::LDL(Y);
-
-    const auto factor_res = ldl_X.is_valid() && ldl_Y.is_valid();
-    AK_ASSERT(factor_res && "Either LDL(X) or LDL(Y) is invalid");
-    if (!factor_res)
+    if (!ldl_X.is_valid() || !ldl_Y.is_valid())
       return std::tuple(T(0), linalg::NumericalEvent::FACTORIZATION_FAILED);
 
-    const auto a = T(-1) * linalg::constexpr_ln_safe(ldl_X.det());
-    const auto b = T(-1) * linalg::constexpr_ln_safe(ldl_Y.det());
-    const auto tr_term = linalg::trace(X_sqrt * (Y * X_sqrt));
-    const auto c = nu_impl() * linalg::constexpr_ln_safe(tr_term / nu_impl());
-
-    return std::tuple(a + b + c, linalg::NumericalEvent::NONE);
+    // Cyclicity gives tr(sqrt(X) Y sqrt(X)) = tr(XY). Sum pivot logs
+    // directly so small determinants do not underflow.
+    const auto dx = ldl_X.D();
+    const auto dy = ldl_Y.D();
+    T gamma{};
+    for (std::size_t i = 0; i < N; ++i) {
+      if (!(dx(i, i) > T(0) && dy(i, i) > T(0)))
+        return std::tuple(T(0), linalg::NumericalEvent::FACTORIZATION_FAILED);
+      gamma -= linalg::constexpr_ln_safe(dx(i, i)) +
+               linalg::constexpr_ln_safe(dy(i, i));
+    }
+    gamma +=
+        nu_impl() * linalg::constexpr_ln_safe(linalg::trace(X * Y) / nu_impl());
+    return std::tuple(gamma, linalg::NumericalEvent::NONE);
   }
 
   /**
@@ -355,4 +366,48 @@ struct PositiveSemidefiniteCone
   }
 };
 
+/**
+ * @brief PSD quadratic representation in orthonormal svec coordinates.
+ *
+ * @tparam T Scalar type of the matrix entries.
+ * @tparam N Order of the symmetric matrix.
+ */
+template <linalg::Real T, size_t N>
+struct CongruenceScaling {
+  /// Packed inverse scaling point svec(W), with off-diagonals scaled by √2.
+  linalg::Vector<T, N*(N + 1) / 2> x;
+
+  /**
+   * @brief Apply the congruence defined by the stored matrix W.
+   *
+   * @param y Symmetric matrix Y packed as svec(Y).
+   *
+   * @return svec(WYW).
+   */
+  constexpr auto apply(const linalg::Vector<T, N*(N + 1) / 2>& y) const {
+    const auto w = linalg::make_smat<N>(x);
+    return linalg::get_svec(w * linalg::make_smat<N>(y) * w);
+  }
+};
+
+/**
+ * @brief Cache the packed inverse scaling point for PSD congruence.
+ *
+ * @tparam M Hessian matrix type.
+ * @tparam V Cone coordinate vector type.
+ * @tparam N Order of the symmetric matrix.
+ *
+ * @param result Quadratic representation and numerical event from H().
+ *
+ * @return Cached operator for this scaling point and the original event.
+ */
+template <linalg::SquareMatrix M, linalg::VectorContainer V, size_t N>
+constexpr auto cache_scaling(
+    std::tuple<linalg::QuadraticRep<M, conic::PSDCirc<V, N>>,
+               linalg::NumericalEvent>
+        result) {
+  const auto& [p, event] = result;
+  return std::tuple{CongruenceScaling<linalg::matrix_scalar_t<M>, N>{p.x},
+                    event};
+}
 } // namespace conic

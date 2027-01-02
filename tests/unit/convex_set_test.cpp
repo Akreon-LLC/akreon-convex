@@ -168,7 +168,7 @@ TEST_CASE("Hyperplane and closed halfspace membership and canonicalization",
 
 TEST_CASE("LMI membership and PSD canonicalization", "[convex_sets]") {
   using Space = linalg::Matrixd<1, 2>;
-  constexpr auto sqrt2 = constexpr_sqrt_safe(2.0);
+  constexpr auto sqrt2 = sqrt_or(2.0);
   constexpr auto A0 = mat_traits<linalg::Matrixd<2, 2>>()(1.0, 0.5, 0.5, 2.0);
   constexpr auto A1 =
       mat_traits<linalg::Matrixd<2, 2>>()(2.0, -0.25, -0.25, 1.5);

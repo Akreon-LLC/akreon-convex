@@ -1,0 +1,51 @@
+# Copyright © 2026 Akreon LLC
+# SPDX-License-Identifier: Apache-2.0
+
+name: Convex benchmarks
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '23 6 * * 1'
+  pull_request:
+    paths:
+      - 'benchmarks/**'
+      - 'include/**'
+      - 'CMakeLists.txt'
+      - '.github/workflows/benchmarks.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ github.event_name == 'pull_request' && 30 || 120 }}
+    env:
+      CXX: g++-14
+      LINALG_SOURCE: .deps/akreon-linalg
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: Akreon-LLC/akreon-linalg
+          ref: v0.4.3
+          path: .deps/akreon-linalg
+          token: ${{ secrets.AKREON_DEPENDENCY_TOKEN || github.token }}
+      - name: Install benchmark dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libopenblas-dev gfortran python3-venv
+          /usr/bin/python3 -m venv out/bench-env
+          out/bench-env/bin/pip install -r benchmarks/requirements.txt
+          rustup toolchain install 1.90.0 --profile minimal
+      - name: Verify reporting and run paired solves
+        env:
+          RUSTUP_TOOLCHAIN: "1.90.0"
+        run: |
+          out/bench-env/bin/python -B -m unittest discover -s benchmarks
+          out/bench-env/bin/python -B benchmarks/run.py ${{ github.event_name == 'pull_request' && '--smoke' || '' }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ github.event_name == 'pull_request' && 'convex-smoke' || 'convex-full' }}
+          path: out/benchmarks/
+          if-no-files-found: error

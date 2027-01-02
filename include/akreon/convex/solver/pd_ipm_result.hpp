@@ -45,7 +45,7 @@ PrimalDualResult {
   std::size_t
       num_iter{}; ///< Number of iterations until convergence, stalled, or max
 
-  Scalar mu{};         ///< Normalized duality gap
+  Scalar mu{};         ///< Barrier-normalized complementarity
   Scalar convex_obj{}; ///< Convex objective result
   Scalar dual_obj{};   ///< Dual objective result
 

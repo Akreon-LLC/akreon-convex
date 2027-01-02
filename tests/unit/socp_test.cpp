@@ -33,7 +33,7 @@ TEST_CASE(
   constexpr auto square = Square(norm);
   constexpr auto half_square = square.mul<0.5>();
   constexpr auto inv_sqrt2 = inv_sqrt2_v<double>;
-  constexpr auto sqrt5 = constexpr_sqrt_safe(5.0);
+  constexpr auto sqrt5 = sqrt_or(5.0);
 
   constexpr auto F_mat = mat_traits<Matrixd<6, 4>>();
   constexpr auto F_exp =
@@ -159,7 +159,7 @@ TEST_CASE("SOCP warm start reuses an iterate on an L2 ball", "[socp_test]") {
           x_trans);
   constexpr auto square = Square(norm);
   constexpr auto half_square = square.mul<0.5>();
-  constexpr auto sqrt5 = constexpr_sqrt_safe(5.0);
+  constexpr auto sqrt5 = sqrt_or(5.0);
   constexpr auto x_exp = Vectord<2>{1.0 / sqrt5, -2.0 / sqrt5};
 
   constexpr auto ball =

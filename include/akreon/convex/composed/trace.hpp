@@ -66,7 +66,7 @@ struct Trace {
   static constexpr auto weights() { return TraceWeights<Space>::make(); }
 
   /**
-   * @brief operator overload
+   * @brief Sum the diagonal entries of the matrix variable.
    *
    * @param X (Var)
    *

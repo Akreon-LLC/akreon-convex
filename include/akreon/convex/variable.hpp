@@ -10,6 +10,7 @@
 
 #include "canonical_form_builder.hpp"
 #include "akreon/linalg/assert.hpp"
+#include "akreon/linalg/linalg_util.hpp"
 #include "akreon/convex/solver_config.hpp"
 #include "convex_traits.hpp"
 #include "akreon/linalg/operator/operator_traits.hpp"
@@ -82,44 +83,28 @@ struct ScalarView : Atom<Meta, ScalarView<Meta, Child>, Child> {
   using SelMatT = linalg::RowVector<T, N>;
   using TransT = linalg::Vector<T, 1>;
 
-  /**
-   * @brief CTOR
-   *
-   * @param index
-   * @param child (var)
-   */
-  constexpr explicit ScalarView(std::size_t idx_in, const Child& child_in)
-      : BaseT(std::make_tuple(child_in)),
-        map(affine::make_selector_map<SelMatT>(idx_in)), idx(idx_in) {
-    AK_ASSERT(is_var_type_v<Child> &&
-              "ScalarView child must be the decision variable type");
+  /// Select one coordinate of the original decision vector.
+  constexpr explicit ScalarView(std::size_t idx, const Child& child)
+      : ScalarView(child, affine::make_selector_map<SelMatT>(idx)) {}
+
+  /// Store a scalar affine map already expressed in decision coordinates.
+  constexpr explicit ScalarView(const Child& child,
+                                const affine::AffineMap<SelMatT>& projection)
+      : BaseT(std::make_tuple(child)), map(projection) {
+    static_assert(is_var_type_v<Child>);
   }
 
-  /**
-   * @brief CTOR
-   *
-   * @param index
-   * @param child (var)
-   * @param selector map (linear map onto index)
-   */
-  constexpr explicit ScalarView(std::size_t idx_in, const Child& child_in,
-                                const affine::AffineMap<SelMatT>& map_in)
-      : BaseT(std::make_tuple(child_in)), map(map_in), idx(idx_in) {
-    AK_ASSERT(is_var_type_v<Child> &&
-              "ScalarView child must be the decision variable type");
-  }
-
-  /**
-   * @brief mul (scalar)
-   *
-   * @param alpha (scalar that scales var)
-   *
-   * @return new var (updated map)
-   */
+  /// Scale both the row and its constant offset.
   constexpr auto mul(T alpha) const {
     affine::AffineMap<SelMatT> new_map(alpha * map.linear_part(),
-                                       map.translation());
-    return ScalarView(idx, std::get<0>(this->children), new_map);
+                                       alpha * map.translation());
+    return ScalarView(std::get<0>(this->children), new_map);
+  }
+
+  /// Support compile-time scaling of weighted sums.
+  template <T Scalar>
+  constexpr auto mul() const {
+    return mul(Scalar);
   }
 
   /**
@@ -132,7 +117,7 @@ struct ScalarView : Atom<Meta, ScalarView<Meta, Child>, Child> {
   constexpr auto add(T beta) const {
     affine::AffineMap<SelMatT> new_map(map.linear_part(),
                                        TransT{beta} + map.translation());
-    return ScalarView(idx, std::get<0>(this->children), new_map);
+    return ScalarView(std::get<0>(this->children), new_map);
   }
 
   /**
@@ -149,9 +134,8 @@ struct ScalarView : Atom<Meta, ScalarView<Meta, Child>, Child> {
         map, cb, builder.eq_map, builder.canonical_trace);
   }
 
-  /** @brief member var */
-  affine::AffineMap<SelMatT> map; ///< selector map of scalar view onto var
-  std::size_t idx;                ///< index of orig var
+  /// Row and offset used directly by canonicalization.
+  affine::AffineMap<SelMatT> map;
 };
 
 /**
@@ -191,9 +175,9 @@ struct Variable : Atom<Meta, Variable<Meta>> {
       : BaseT(), map(map_in) {}
 
   /**
-   * @brief operator overload for index
+   * @brief Select one coordinate of the affine variable.
    *
-   * @param index
+   * @param idx Zero-based coordinate index less than N.
    *
    * @return ScalarView of var at index
    */
@@ -202,33 +186,59 @@ struct Variable : Atom<Meta, Variable<Meta>> {
     affine::AffineMap<linalg::RowVector<T, N>> scalar_map(
         linalg::as_row_matrix(this->map.linear_part().row(idx)),
         this->map.translation()(idx));
-    return ScalarViewT(idx, *this, scalar_map);
+    return ScalarViewT(*this, scalar_map);
   }
 
   /**
-   * @brief mul (scalar)
+   * @brief Project this affine variable onto a weighted scalar.
    *
-   * @param alpha (scalar that scales var)
-   *
-   * @return new var (updated map)
+   * @param q Weights in the output coordinates of this variable.
+   * @return For x = Az + b, the scalar view (qᵀA)z + qᵀb.
+   * Signed weights can change the sign even for a nonnegative variable.
    */
-  constexpr auto mul(T alpha) const {
-    affine::AffineMap<LinearMatT> new_map(alpha * map.linear_part(),
-                                          map.translation());
-    return Variable(new_map);
+  [[nodiscard]] constexpr auto dot(const TransT& q) const {
+    using Projection = ScalarView<VarMeta<linalg::RowVector<T, 1>>, Variable>;
+    const affine::AffineMap<linalg::RowVector<T, N>> row(
+        linalg::as_row_vector(q));
+    return Projection(*this, row.compose(map));
   }
 
   /**
-   * @brief mul (scalar)
+   * @brief Scale each output coordinate of x = Az + b by its weight.
    *
-   * @param alpha (linear mat)
-   *
-   * @return new var (updated map)
+   * @param weights Signed diagonal entries, including zeros.
+   * @return diag(weights) (Az + b), computed in O(N²) by scaling rows.
    */
-  constexpr auto mul(const LinearMatT& alpha) const {
-    affine::AffineMap<LinearMatT> new_map(alpha * map.linear_part(),
-                                          map.translation());
-    return Variable(new_map);
+  [[nodiscard("Use the scaled variable")]]
+  constexpr auto scale(const TransT& weights) const {
+    auto A = map.linear_part();
+    auto b = map.translation();
+    for (std::size_t i = 0; i < N; ++i) {
+      b(i) *= weights(i);
+      for (std::size_t j = 0; j < N; ++j) A(i, j) *= weights(i);
+    }
+    // Signed weights can reverse the sign of any output coordinate.
+    using Scaled = Variable<VarMeta<dom_space_t<Domain>>>;
+    return Scaled(affine::AffineMap<LinearMatT>(A, b));
+  }
+
+  /**
+   * @brief Multiply every output coordinate by a scalar.
+   * @param alpha Scalar multiplier.
+   * @return For x = Az + b, the variable alpha (Az + b).
+   */
+  constexpr Variable mul(T alpha) const {
+    return Variable(affine::AffineMap<LinearMatT>(alpha * map.linear_part(),
+                                                  alpha * map.translation()));
+  }
+
+  /**
+   * @brief Apply a linear transformation to the affine variable.
+   * @param M Left multiplier in the output coordinates.
+   * @return For x = Az + b, the variable (MA)z + Mb.
+   */
+  constexpr Variable mul(const LinearMatT& M) const {
+    return Variable(affine::AffineMap<LinearMatT>(M).compose(map));
   }
 
   /**

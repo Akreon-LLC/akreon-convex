@@ -1,0 +1,78 @@
+<!doctype html>
+<!-- Copyright © 2026 Akreon LLC
+     SPDX-License-Identifier: Apache-2.0 -->
+<html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Parametric solves · Akreon Convex</title>
+<style>
+body{font:16px/1.5 system-ui;color:#182d3b;margin:4vw auto;width:94%;max-width:1200px}
+h1,h2{letter-spacing:-.03em;margin:.8em 0 .3em}p{max-width:88ch}a,strong{color:#006859}
+select{font:inherit;padding:.35em .65em;border:1px solid #a7bdc5;border-radius:6px;background:white;margin:4px 14px 4px 0}
+div{overflow:auto}table{border-collapse:collapse;font-variant-numeric:tabular-nums;font-size:.9em;width:100%;white-space:nowrap}
+th,td{padding:.45em .65em;text-align:right;border-bottom:1px solid #dce6e9}
+th{background:#173343;color:white}td:first-child,th:first-child{text-align:left}
+tr:nth-child(even){background:#f3f7f8}.bad{color:#aa3600;font-weight:bold}
+</style>
+<header><strong>AKREON / CONVEX</strong><h1>Parametric solves</h1>
+<p>Native update and solve latency in µs. Each synthetic stream starts with one setup tick, excluded below. Failed ticks and cold retries stay in the distribution. Maxima are observations, not deadline guarantees.</p></header>
+<label>Workload <select id="work"></select></label>
+<label>Regime <select id="regime"></select></label>
+<label>Akreon policy <select id="mode"></select></label>
+<p id="desc"></p>
+<h2>Matched conic solves</h2>
+<p>Both ranked solvers receive the same lifted conic data. Ratios above 1 favor Akreon and require every tick to pass.</p>
+<div><table id="conic"><thead><tr><th>N</th><th>Akreon µs</th><th>Clarabel µs</th><th>CL / AK</th><th>p95</th><th>p99</th><th>Max</th><th>Iterations</th><th>Passed</th><th>Retries</th><th>Heap calls</th></tr></thead><tbody></tbody></table></div>
+<h2>Native QP Clarabel reference</h2>
+<p>These native-QP rows are a separate, unranked formulation study; they are not used for the conic ratio above.</p>
+<div><table id="native"><thead><tr><th>N</th><th>Mode</th><th>Clarabel µs</th><th>p95</th><th>Passed</th><th>Retries</th><th>Heap calls</th></tr></thead><tbody></tbody></table></div>
+<details><summary>Methodology</summary>
+<p>N counts original decision coordinates. MPC and MHE use scalar horizons of length N. Akreon adds a quadratic epigraph; ranked Clarabel receives that identical lift. Native QP Clarabel rows use the original QP instead.</p>
+<p>Cold includes fresh setup. Cached replaces Akreon affine maps or updates Clarabel solver data. Warm carries the last successful iterate. Shift advances decisions and box slack and dual pairs one stage. A failed warm attempt triggers one timed cold retry. Inputs, validation, serialization, post-solve bookkeeping and teardown are outside timing.</p>
+<p>Allocation replay requires identical primal and dual iterates and verifies that the heap hook is active. The CTest smoke gate uses N=2 and N=4; larger-N numerical failures remain visible in the full CSV and dashboard.</p></details>
+<p><a href="summary.csv">Summary CSV</a> · <a href="ticks.csv">All ticks</a> · <a href="environment.json">Environment</a></p>
+<script>
+const rows=TRAJECTORY_DATA;
+const descriptions={
+allocation:"Actuator allocation · diagonal tracking QP with moving saturation limits.",
+cbf:"CBF safety filter · bounded tracking QP with one changing barrier inequality.",
+mpc:"Condensed MPC · dense tracking QP with time-varying reference and input limits.",
+mhe:"Moving horizon estimation · sliding measurements with dynamics and arrival penalties.",
+robust:"Robust regression · bounded fit with decision-dependent measurement uncertainty."
+};
+const [work,regime,mode]=document.querySelectorAll('select');
+const conic=rows.filter(r=>r.family==='conic');
+const native=rows.filter(r=>r.family==='native');
+function options(menu,values){
+ const previous=menu.value;
+ menu.replaceChildren(...Array.from(new Set(values),v=>new Option(v,v)));
+ if(values.includes(previous)) menu.value=previous;
+}
+options(work,rows.map(r=>r.case));
+options(regime,rows.map(r=>r.regime));
+function render(){
+ const group=conic.filter(r=>r.case===work.value&&r.regime===regime.value);
+ options(mode,group.filter(r=>r.solver==='Akreon').map(r=>r.mode));
+ document.querySelector('#desc').textContent=descriptions[work.value]+' Clarabel uses '+(mode.value==='cold'?'cold':'cached')+' mode for the matched conic comparison.';
+ const body=document.querySelector('#conic tbody');
+ body.replaceChildren();
+ for(const a of group.filter(r=>r.solver==='Akreon'&&r.mode===mode.value)){
+  const ref=a.mode==='cold'?'cold':'cached';
+  const b=group.find(r=>r.solver==='Clarabel'&&r.mode===ref&&String(r.n)===String(a.n));
+  if(!b) continue;
+  const pair=k=>a[k]+' / '+b[k];
+  const ok=String(a.passed)===String(a.ticks)&&String(b.passed)===String(b.ticks);
+  const tr=body.insertRow();
+  for(const v of [a.n,a.us_median,b.us_median,ok?(b.us_median/a.us_median).toFixed(2)+'×':'—',pair('us_p95'),pair('us_p99'),pair('us_max'),pair('iterations_median'),a.passed+' / '+b.passed+' of '+a.ticks,a.retry,pair('allocations_max')]) tr.insertCell().textContent=v;
+  if(!ok) tr.cells[8].className='bad';
+ }
+ const nativeBody=document.querySelector('#native tbody');
+ nativeBody.replaceChildren();
+ for(const r of native.filter(r=>r.case===work.value&&r.regime===regime.value)){
+  const tr=nativeBody.insertRow();
+  for(const v of [r.n,r.mode,r.us_median,r.us_p95,r.passed+' of '+r.ticks,r.retry,r.allocations_max]) tr.insertCell().textContent=v;
+  if(String(r.passed)!==String(r.ticks)) tr.cells[4].className='bad';
+ }
+}
+document.onchange=render;
+render();
+</script></html>

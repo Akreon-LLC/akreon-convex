@@ -6,7 +6,7 @@
 #pragma once
 
 #include "convex_set.hpp"
-#include "akreon/linalg/operator/symmetric_matrix.hpp"
+#include "akreon/linalg/matrix/symmetric_matrix.hpp"
 
 namespace convex {
 
@@ -159,7 +159,7 @@ struct Ellipsoid : ConvexSet<Meta, Ellipsoid<Meta, Child>, Child> {
     const auto& D = eig_decomp.lambda;
     linalg::Matrix<T, N, N> D_sqrt;
     for (std::size_t i = 0; i < N; ++i)
-      D_sqrt(i, i) = linalg::constexpr_sqrt_safe(D(i).real());
+      D_sqrt(i, i) = linalg::sqrt_or(D(i).real());
 
     linalg::Matrix<T, N, N> VT;
     const auto& V = eig_decomp.V;

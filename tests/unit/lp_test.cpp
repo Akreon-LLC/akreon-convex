@@ -4,6 +4,7 @@
  */
 
 #include <algorithm>
+#include <limits>
 #include <catch2/catch_test_macros.hpp>
 
 #include <akreon/linalg/linalg.hpp>
@@ -260,9 +261,14 @@ TEST_CASE("LP solves intersected polyhedron and affine subspace constraints",
   STATIC_REQUIRE(prob_min.equality_map().translation() == Vectord<2>{0.0, 1.0});
   STATIC_REQUIRE(prob_min.linear_objective() == c);
 
-  constexpr PrimalDualIPM solver(prob_min);
+  // This boundary solution has three orthant entries contributing to the gap.
+  constexpr PrimalDualIPMConfig<double> cfg{.duality_gap_tol = 3e-5};
+  constexpr PrimalDualIPM solver(prob_min, cfg);
   constexpr auto res = solver.res;
 
+  STATIC_REQUIRE(constexpr_abs(res.dual_obj + 1.) <= cfg.duality_gap_tol);
+  STATIC_REQUIRE(constexpr_abs(res.convex_obj - res.dual_obj) <=
+                 cfg.duality_gap_tol);
   STATIC_REQUIRE(res.tag == SolverResult::OPTIMAL);
   STATIC_REQUIRE(res.num_iter > 0 && res.num_iter < PD_IPM_STEPS);
 #ifdef AKREON_REPORT_OUTPUT
@@ -738,4 +744,177 @@ TEST_CASE("Regularization preserves a direction constrained only by equality") {
   const auto singular = PrimalDualIPM(p, cfg).res;
   REQUIRE(singular.stalled);
   REQUIRE(singular.event == NumericalEvent::FACTORIZATION_FAILED);
+}
+
+TEST_CASE("LP residuals describe the returned iterate after line search",
+          "[lp_test]") {
+  constexpr auto x = Variable<VarMeta<Matrixd<1, 2>>>();
+  constexpr auto A = mat_traits<Matrixd<3, 2>>{}(-1., 0., 0., -1., 1., 1.);
+  constexpr Vectord<3> b{0., 0., 1.};
+  constexpr auto problem =
+      make_problem(x).in_set(Polyhedron(A, b, x)).minimize(x(0));
+  constexpr auto F = problem.constraint_map().linear_part();
+  constexpr auto g = problem.constraint_map().translation();
+  constexpr auto c = problem.linear_objective();
+
+  SECTION("Accepted steps carry the latest residuals") {
+    constexpr auto result = PrimalDualIPM(problem).res;
+    STATIC_REQUIRE(result.num_iter > 1);
+    STATIC_REQUIRE(result.tag == SolverResult::OPTIMAL);
+    STATIC_REQUIRE(result.rp == F * result.iterate.z + g - result.iterate.x);
+    STATIC_REQUIRE(result.rd == transpose(F) * result.iterate.y - c);
+  }
+
+  SECTION("Exhausted backtracking retains the initial residuals") {
+    constexpr PrimalDualIPMConfig<double> cfg{.backtrack_steps = 0};
+    constexpr auto result = PrimalDualIPM(problem, cfg).res;
+    STATIC_REQUIRE(result.stalled);
+    STATIC_REQUIRE(result.rp == F * result.iterate.z + g - result.iterate.x);
+    STATIC_REQUIRE(result.rd == transpose(F) * result.iterate.y - c);
+  }
+}
+
+TEST_CASE("LP rejects a nonfinite warm start in an empty constraint column",
+          "[lp_test]") {
+  constexpr auto x = Variable<VarMeta<Matrixd<1, 2>>>();
+  constexpr auto A = mat_traits<Matrixd<2, 2>>{}(1., 0., -1., 0.);
+  constexpr Vectord<2> b{1., 1.};
+  constexpr auto problem =
+      make_problem(x).in_set(Polyhedron(A, b, x)).minimize(x(0));
+  auto iterate = PrimalDualIPM(problem).res.iterate;
+  iterate.z(1) = std::numeric_limits<double>::quiet_NaN();
+  const auto result = PrimalDualIPM(problem, iterate).res;
+  REQUIRE(result.stalled);
+  REQUIRE(result.event == NumericalEvent::NONFINITE_SOLUTION);
+  REQUIRE(result.tag != SolverResult::OPTIMAL);
+}
+
+TEST_CASE("LP stopping scales cone, equality and stationarity independently",
+          "[lp_test]") {
+  using Space = Matrixd<1, 2>;
+  constexpr auto x = Variable<VarMeta<Space>>();
+  constexpr auto poly = Polyhedron(mat_traits<Matrixd<2, 2>>{}(-1., 0., 1., 0.),
+                                   Vectord<2>{2., 2.}, x);
+  constexpr auto eq = Hyperplane(Vectord<2>{0., 1.}, 8., x);
+  constexpr auto problem =
+      make_problem(x)
+          .in_set(Intersection(poly, eq))
+          .minimize(WeightedSum<Space>()(Vectord<2>{4., 0.}, x));
+  // Freeze a warm start to inspect the feasibility flags without moving it.
+  PrimalDualIPMConfig<double> cfg{.steps = 1,
+                                  .backtrack_steps = 0,
+                                  .primal_feas_tol = 0.51,
+                                  .dual_feas_tol = 0.51};
+  auto point = PrimalDualIPM(problem, cfg).res.iterate;
+  point.x = Vectord<2>{1., 1.};
+  point.y = Vectord<2>{3., 1.};
+  point.z = Vectord<2>{0., 4.};
+  const auto solver = PrimalDualIPM(problem, point, cfg);
+  REQUIRE(solver.res.rp == Vectord<2>{1., 1.});
+  REQUIRE(solver.res.req == Vectord<1>{4.});
+  REQUIRE(solver.res.rd == Vectord<2>{-2., 0.});
+  REQUIRE(solver.primal_feas);
+  REQUIRE(solver.dual_feas);
+  point.z(1) = 3.;
+  REQUIRE_FALSE(PrimalDualIPM(problem, point, cfg).primal_feas);
+  point.z = Vectord<2>{1., 4.};
+  REQUIRE_FALSE(PrimalDualIPM(problem, point, cfg).primal_feas);
+  cfg.dual_feas_tol = 0.49;
+  REQUIRE_FALSE(PrimalDualIPM(problem, point, cfg).dual_feas);
+}
+
+TEST_CASE("LP gap stopping uses both canonical costs independently of mu",
+          "[lp_test]") {
+  using Space = Matrixd<1, 2>;
+  constexpr auto x = Variable<VarMeta<Space>>();
+  constexpr auto poly = Polyhedron(mat_traits<Matrixd<2, 2>>{}(-1., 0., 1., 0.),
+                                   Vectord<2>{2., 2.}, x);
+  constexpr auto eq = Hyperplane(Vectord<2>{0., 1.}, 8., x);
+  constexpr auto problem =
+      make_problem(x)
+          .in_set(Intersection(poly, eq))
+          .minimize(WeightedSum<Space>()(Vectord<2>{4., 0.}, x));
+  // Freeze a strictly interior point to test the inclusive gap threshold.
+  PrimalDualIPMConfig<double> cfg{
+      .steps = 1, .backtrack_steps = 0, .duality_gap_tol = .5};
+  auto point = PrimalDualIPM(problem, cfg).res.iterate;
+  point.x = Vectord<2>{1., 3.};
+  point.y = Vectord<2>{3., 1.};
+  point.z = Vectord<2>{-1., 8.};
+  point.nu = Vectord<1>{0.};
+  const auto solver = PrimalDualIPM(problem, point, cfg);
+  REQUIRE(solver.res.convex_obj == -4.);
+  REQUIRE(solver.res.dual_obj == -8.);
+  REQUIRE(solver.res.mu == 3.);
+  REQUIRE(solver.gap_min);
+  // Swapping the dual coordinates preserves the gap but raises the
+  // normalized orthant product from sqrt(18)/10 to sqrt(82)/10.
+  cfg.dual_feas_tol = 1.51;
+  REQUIRE(PrimalDualIPM(problem, point, cfg).res.tag == SolverResult::OPTIMAL);
+  using Config = PrimalDualIPMConfig<double>;
+  for (auto field : {&Config::primal_feas_tol, &Config::dual_feas_tol,
+                     &Config::duality_gap_tol}) {
+    for (double value : {0., std::numeric_limits<double>::quiet_NaN(),
+                         std::numeric_limits<double>::infinity()}) {
+      auto invalid = cfg;
+      invalid.*field = value;
+      REQUIRE(PrimalDualIPM(problem, point, invalid).res.tag !=
+              SolverResult::OPTIMAL);
+    }
+  }
+  point.y = Vectord<2>{1., 3.};
+  const auto rejected = PrimalDualIPM(problem, point, cfg);
+  REQUIRE(rejected.primal_feas);
+  REQUIRE(rejected.dual_feas);
+  REQUIRE(rejected.gap_min);
+  REQUIRE(rejected.res.tag == SolverResult::PRIMAL_DUAL_FEASIBLE);
+  point.y = Vectord<2>{3., 1.};
+  cfg.duality_gap_tol = .49;
+  REQUIRE_FALSE(PrimalDualIPM(problem, point, cfg).gap_min);
+  point.z(0) = -3.;
+  REQUIRE(PrimalDualIPM(problem, point, cfg).gap_min);
+
+  // Costs 0 and -0.25 use the absolute tolerance floor.
+  point.z(0) = 0.;
+  point.y = Vectord<2>{.0625, .0625};
+  cfg.duality_gap_tol = .25;
+  REQUIRE(PrimalDualIPM(problem, point, cfg).gap_min);
+  cfg.duality_gap_tol = .24;
+  REQUIRE_FALSE(PrimalDualIPM(problem, point, cfg).gap_min);
+}
+
+TEST_CASE("LP stopping keeps absolute tolerances for small data", "[lp_test]") {
+  using Space = Matrixd<1, 2>;
+  constexpr auto x = Variable<VarMeta<Space>>();
+  constexpr auto poly = Polyhedron(mat_traits<Matrixd<2, 2>>{}(-1., 0., 1., 0.),
+                                   Vectord<2>{.25, .25}, x);
+  constexpr auto eq = Hyperplane(Vectord<2>{0., 1.}, .25, x);
+  constexpr auto problem =
+      make_problem(x)
+          .in_set(Intersection(poly, eq))
+          .minimize(WeightedSum<Space>()(Vectord<2>{.25, 0.}, x));
+  constexpr PrimalDualIPMConfig<double> cfg{.steps = 1,
+                                            .backtrack_steps = 0,
+                                            .primal_feas_tol = .3,
+                                            .dual_feas_tol = .3};
+  auto point = PrimalDualIPM(problem, cfg).res.iterate;
+  point.x = Vectord<2>{.4, .4};
+  point.y = Vectord<2>{1., 1.};
+  const auto solver = PrimalDualIPM(problem, point, cfg);
+  REQUIRE(solver.primal_feas);
+  REQUIRE(solver.dual_feas);
+}
+
+TEST_CASE("Functional proximity scales only large orthant blocks",
+          "[lp_test]") {
+  STATIC_REQUIRE(
+      functional_proximity_limit(NonnegOrthantCone<Vectord<4>>{}, 2.) == 2.);
+  STATIC_REQUIRE(
+      functional_proximity_limit(NonnegOrthantCone<Vectord<16>>{}, 2.) == 2.);
+  STATIC_REQUIRE(functional_proximity_limit(NonnegOrthantCone<Vectord<17>>{},
+                                            2.) == 2.125);
+  STATIC_REQUIRE(
+      functional_proximity_limit(NonnegOrthantCone<Vectord<64>>{}, 2.) == 8.);
+  STATIC_REQUIRE(
+      functional_proximity_limit(SecondOrderCone<Vectord<64>>{}, 2.) == 2.);
 }

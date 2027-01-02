@@ -1,0 +1,380 @@
+<!doctype html>
+<!-- Copyright © 2026 Akreon LLC
+     SPDX-License-Identifier: Apache-2.0 -->
+<html lang="en">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  />
+  <title>Solver attribution | Akreon Convex</title>
+  <style>
+    body {
+      font: 15px system-ui;
+      color: #173440;
+      background: #f3f7f7;
+      max-width: 1080px;
+      margin: 3% auto;
+      padding: 0 16px;
+    }
+    section {
+      background: white;
+      border: 1px solid #dce7ea;
+      border-radius: 14px;
+      padding: 18px;
+      margin: 16px 0;
+      overflow: auto;
+    }
+    select {
+      font: inherit;
+      padding: 7px;
+      border-radius: 6px;
+      margin-right: 12px;
+    }
+    table {
+      width: 100%;
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+      border-collapse: collapse;
+    }
+    td,
+    th {
+      padding: 9px;
+      border-bottom: 1px solid #dde7e9;
+    }
+    td:first-child,
+    th:first-child {
+      text-align: left;
+    }
+    p,
+    small {
+      color: #46606a;
+      line-height: 1.5;
+    }
+    h2 {
+      font-size: 18px;
+    }
+    .bar {
+      display: flex;
+      height: 24px;
+      border-radius: 4px;
+      overflow: hidden;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 18px;
+    }
+    svg {
+      width: 100%;
+    }
+  </style>
+  <small>AKREON CONVEX / DIAGNOSTICS</small>
+  <h1>Where does solve time go?</h1>
+  <p>
+    Same cone program · fresh solver and default initial point every time · one
+    solver thread. Warm-up calls discard all solver state. Model construction
+    and input conversion are excluded.
+  </p>
+  <label
+    >Problem
+    <select id="problem"></select></label
+  ><label
+    >Size
+    <select id="size"></select
+  ></label>
+  <p id="caseDescription"></p>
+  <main id="summary"></main>
+  <script>
+    const rows = __ROWS__,
+      $ = (id) => document.getElementById(id),
+      keys = ["akreon", "clarabel"],
+      names = ["Akreon", "Clarabel"];
+    const unique = (a) => [...new Set(a)],
+      median = (a) => {
+        let b = a.slice().sort((x, y) => x - y);
+        return (
+          (b[Math.floor(b.length / 2)] + b[Math.floor((b.length - 1) / 2)]) / 2
+        );
+      };
+    const colors = [
+      "#007f79",
+      "#da7545",
+      "#4577a4",
+      "#9174bb",
+      "#b89b26",
+      "#347c4c",
+      "#bb4861",
+      "#17516d",
+      "#5aaec0",
+      "#966243",
+      "#3e4254",
+    ];
+    function plot(series, labels) {
+      const pts = series.flat(),
+        xmax = Math.max(1, ...pts.map((p) => p[0])),
+        logs = pts.map((p) => Math.log10(p[1])),
+        lo = Math.floor(Math.min(...logs)),
+        hi = Math.max(lo + 1, Math.ceil(Math.max(...logs)));
+      const x = (v) => 50 + (386 * v) / xmax,
+        y = (v) => 15 + (142 * (hi - Math.log10(v))) / (hi - lo);
+      return (
+        '<svg viewBox="0 0 460 190" font-size="11">' +
+        [lo, hi]
+          .map(
+            (e) =>
+              '<text x="1" y="' +
+              y(10 ** e) +
+              '">1e' +
+              e +
+              '</text><path stroke="#ddd" d="M50 ' +
+              y(10 ** e) +
+              'h386"/>',
+          )
+          .join("") +
+        '<text x="48" y="177">0</text><text x="436" text-anchor="end" y="177">' +
+        Number(xmax.toPrecision(4)) +
+        "</text>" +
+        series
+          .map(
+            (a, i) =>
+              '<polyline stroke="' +
+              colors[i] +
+              '" fill="none" stroke-width="2" points="' +
+              a.map(([u, v]) => x(u) + "," + y(v)).join(" ") +
+              '"/>' +
+              a
+                .map(
+                  ([u, v]) =>
+                    '<circle fill="' +
+                    colors[i] +
+                    '" cx="' +
+                    x(u) +
+                    '" cy="' +
+                    y(v) +
+                    '" r="3"><title>' +
+                    labels[i] +
+                    " · " +
+                    u +
+                    " → " +
+                    v.toPrecision(4) +
+                    "</title></circle>",
+                )
+                .join(""),
+          )
+          .join("") +
+        "</svg>" +
+        labels
+          .map((l, i) => '<b style="color:' + colors[i] + '">● ' + l + "</b> ")
+          .join("")
+      );
+    }
+    function render() {
+      const pairSums = Number($("size").value) >= 4
+        ? "x₀ + x₁ = 1 and x₂ + x₃ = 1"
+        : "x₀ + x₁ = 1";
+      const descriptions = {
+        "Box LP": "Linear cost with each variable bounded to [0, 1].",
+        "Box QP": "Diagonal quadratic cost with each variable bounded to [0, 1].",
+        "Paired LP": "Linear cost with bounds [0, 1] and " + pairSums + ".",
+        "Paired QP": "Diagonal quadratic cost with bounds [0, 1] and " + pairSums + ".",
+        "Dense QP": "A dense quadratic cost couples variables. Each variable has bounds [0, 1]. No pair sums.",
+        "Factored QP": "Same objective and bounds as Dense QP, supplied as diagonal and rank-one factors.",
+        "Ball SOCP": "Linear cost over the unit ball using a norm constraint.",
+        "Quadratic bound QCQP": "Linear cost over the unit ball using a squared norm constraint.",
+        "PSD bounds SDP": "Diagonal cost over symmetric matrices with 0 ⪯ X ⪯ I. Size is the matrix order.",
+      };
+      $("caseDescription").textContent = descriptions[$("problem").value] || "";
+      const family = rows.filter((r) => r.name === $("problem").value),
+        n = +$("size").value,
+        all = family.filter((r) => r.size === n),
+        good = all.filter((r) => r.passed);
+      let html =
+        "<section><b>" +
+        good.length +
+        " / " +
+        all.length +
+        " seeds passed</b> " +
+        all
+          .filter((r) => !r.passed)
+          .map(
+            (r) =>
+              "Seed " +
+              r.seed +
+              " · " +
+              keys
+                .map(
+                  (k) =>
+                    k +
+                    " " +
+                    (r[k].passed
+                      ? "passed"
+                      : r[k].status === "Solved"
+                        ? "failed checks"
+                        : r[k].status),
+                )
+                .join(", "),
+          )
+          .join(" · ");
+      if (!good.length) {
+        $("summary").innerHTML = html + "</section>";
+        return;
+      }
+      const med = (k, f) => median(good.map((r) => f(r[k])));
+      html +=
+        "<table><tr><th>Median</th><th>Fresh solve µs</th><th>Iterations</th><th>Setup + start µs</th><th>µs / iteration</th></tr>" +
+        keys
+          .map(
+            (k, i) =>
+              "<tr><td>" +
+              names[i] +
+              "</td>" +
+              [
+                (s) => s.ns / 1000,
+                (s) => s.iterations,
+                (s) =>
+                  (s.phases.setup + (s.phases["default start"] || 0)) / 1000,
+                (s) => s.iteration_ns / 1000,
+              ]
+                .map((f) => "<td>" + med(k, f).toFixed(2) + "</td>")
+                .join("") +
+              "</tr>",
+          )
+          .join("") +
+        "</table><p>Fresh solves use batch medians without added tracing. Clarabel retains its built-in timers. Phase probes exclude teardown. Akreon instrumented / baseline latency " +
+        med("akreon", (s) => s.instrumented / s.ns).toFixed(2) +
+        "×. Small phases can be dominated by clock overhead.</p></section>";
+      html +=
+        '<section><h2>Phase share per solver</h2><div class="grid">' +
+        keys
+          .map((k, i) => {
+            const parts = Object.keys(good[0][k].phases)
+                .map((p) => [p, med(k, (s) => s.phases[p]) / 1000])
+                .sort((a, b) => b[1] - a[1]),
+              total = parts.reduce((s, p) => s + p[1], 0);
+            return (
+              "<div><h3>" +
+              names[i] +
+              '</h3><div class="bar">' +
+              parts
+                .map(
+                  ([p, v], j) =>
+                    '<span title="' +
+                    p +
+                    '" style="background:' +
+                    colors[j] +
+                    ";width:" +
+                    (100 * v) / total +
+                    '%"></span>',
+                )
+                .join("") +
+              "</div><table>" +
+              parts
+                .map(
+                  ([p, v], j) =>
+                    '<tr><td style="color:' +
+                    colors[j] +
+                    '">● ' +
+                    p +
+                    "</td><td>" +
+                    v.toFixed(2) +
+                    " µs</td><td>" +
+                    ((100 * v) / total).toFixed(1) +
+                    "%</td></tr>",
+                )
+                .join("") +
+              "</table></div>"
+            );
+          })
+          .join("") +
+        "</div><p>Each bar normalizes its own phase medians. Colors rank phases within each solver. Clarabel groups both directions under KKT solve. Akreon measures initial residuals separately. Search evaluates trial residuals. Termination reuses the accepted values.</p></section>";
+      const dims = unique(
+        family.filter((r) => r.passed).map((r) => r.size),
+      ).sort((a, b) => a - b);
+      html +=
+        '<section><h2>Scaling · log µs by size</h2><div class="grid">' +
+        keys
+          .map((k, i) => {
+            const phases = Object.keys(good[0][k].phases)
+              .sort(
+                (a, b) =>
+                  med(k, (s) => s.phases[b]) - med(k, (s) => s.phases[a]),
+              )
+              .slice(0, 3);
+            const labels = ["Total", ...phases];
+            return (
+              "<div><b>" +
+              names[i] +
+              "</b>" +
+              plot(
+                labels.map((p, j) =>
+                  dims
+                    .map((d) => [
+                      d,
+                      median(
+                        family
+                          .filter((r) => r.size === d && r.passed)
+                          .map((r) => (j ? r[k].phases[p] : r[k].ns)),
+                      ) / 1000,
+                    ])
+                    .filter((a) => a[1] > 0),
+                ),
+                labels,
+              ) +
+              "</div>"
+            );
+          })
+          .join("") +
+        "</div></section>";
+      const sample = good[0];
+      html +=
+        "<section><h2>Convergence · seed " +
+        sample.seed +
+        "</h2><p>Solver-native residuals and complementarity use different normalizations. Read each trend independently. Akreon evaluated " +
+        sample.akreon.trace.reduce((v, t) => v + t[7], 0) +
+        ' trial steps. Zero values are omitted on log axes.</p><div class="grid">' +
+        keys
+          .map(
+            (k, i) =>
+              "<div><b>" +
+              names[i] +
+              "</b>" +
+              ["Iteration", "Elapsed µs"]
+                .map(
+                  (l, j) =>
+                    "<h4>" +
+                    l +
+                    "</h4>" +
+                    plot(
+                      [2, 3, 4].map((c) =>
+                        sample[k].trace
+                          .filter((t) => t[c] > 0)
+                          .map((t) => [t[j] / (j ? 1000 : 1), t[c]]),
+                      ),
+                      ["Primal", "Dual", "μ"],
+                    ),
+                )
+                .join("") +
+              "</div>",
+          )
+          .join("") +
+        "</div></section>";
+      $("summary").innerHTML = html;
+    }
+    function options(id, values) {
+      $(id).replaceChildren(...values.map((v) => new Option(v, v)));
+    }
+    function choose() {
+      options(
+        "size",
+        unique(
+          rows.filter((r) => r.name === $("problem").value).map((r) => r.size),
+        ).sort((a, b) => b - a),
+      );
+      render();
+    }
+    options("problem", unique(rows.map((r) => r.name)));
+    $("problem").onchange = choose;
+    $("size").onchange = render;
+    choose();
+  </script>
+</html>

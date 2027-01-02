@@ -266,7 +266,7 @@ TEST_CASE("PSD Feasibility", "[sdp_test]") {
     REQUIRE(!res.stalled);
 
     const double a = res.iterate.z(0);
-    const double b = res.iterate.z(1) / constexpr_sqrt_safe(2.0);
+    const double b = res.iterate.z(1) / sqrt_or(2.0);
     const double c = res.iterate.z(2);
 
     REQUIRE(constexpr_abs(b - b) < rel_tol);

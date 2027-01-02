@@ -10,31 +10,32 @@
 #include "akreon/convex/functions/norm.hpp"
 #include "akreon/convex/functions/square.hpp"
 #include "akreon/convex/sum.hpp"
-#include "akreon/linalg/operator/cholesky.hpp"
+#include "akreon/linalg/factor/cholesky.hpp"
 #include "weighted_sum.hpp"
 
 namespace convex {
 
 /**
- * @brief ScalarQuadForm
+ * @brief Build a convex quadratic of a scalar affine expression.
  *
  * 0.5 p x^2 + q x + r
  */
 template <linalg::Field T>
 struct ScalarQuadForm {
-  /// @brief aliases from type info
+  /// @brief Scalar domain and codomain.
   using Space = linalg::Matrix<T, 1, 1>;
+  /// Scalar output space.
   using Singleton = Space;
 
   /**
-   * @brief operator overload
+   * @brief Build the scalar quadratic by squaring a scaled affine expression.
    *
-   * @param p (scalar)
-   * @param q (scalar)
-   * @param r (scalar)
-   * @param x (child)
+   * @param p Nonnegative quadratic coefficient.
+   * @param q Linear coefficient.
+   * @param r Constant offset.
+   * @param x Scalar affine expression.
    *
-   * @return sum object embedding QP
+   * @return 0.5 p x^2 + q x + r
    */
   template <AtomLike Var>
   constexpr auto operator()(T p, T q, T r, const Var& x) {
@@ -44,7 +45,7 @@ struct ScalarQuadForm {
     static_assert(is_fn_type_v<Var> || is_index_type_v<Var>,
                   "Scalar quad form must operate on scalar affine atoms");
 
-    const T alpha = linalg::constexpr_sqrt_safe(T(0.5) * p);
+    const T alpha = linalg::sqrt_or(T(0.5) * p);
     const auto scaled_x = x.mul(alpha);
     const auto quadratic = Square(scaled_x);
     const auto linear = x.mul(q);
@@ -54,13 +55,13 @@ struct ScalarQuadForm {
   }
 
   /**
-   * @brief operator overload (r = 0)
+   * @brief Build the scalar quadratic with zero offset.
    *
-   * @param p (scalar)
-   * @param q (scalar)
-   * @param x (child)
+   * @param p Nonnegative quadratic coefficient.
+   * @param q Linear coefficient.
+   * @param x Scalar affine expression.
    *
-   * @return sum object embedding qp
+   * @return 0.5 p x^2 + q x
    */
   template <AtomLike Var>
   constexpr auto operator()(T p, T q, const Var& x) {
@@ -69,36 +70,70 @@ struct ScalarQuadForm {
 };
 
 /**
- * @brief QuadForm
+ * @brief Build a convex quadratic of a vector variable.
  *
  * 0.5 x^T P x + q^T x + r
  *
- * Wraps ||L^T x||_2^2 + q^T x + r when 0.5 P = L L^T.
+ * The dense overload uses one squared norm with 0.5 P = L L^T.
+ * Use from_factors() when P is available as diag(d²) + uuᵀ.
  */
 template <linalg::RnSpace Space>
 struct QuadForm {
-  /// @brief alias and helpers
+  /// @brief Scalar type of the variable.
   using T = linalg::space_type_t<Space>;
+  /// Number of coordinates in the variable.
   static constexpr std::size_t N = linalg::space_dim_v<Space>;
 
-  /// @brief matrix type for P
+  /// @brief Dense Hessian.
   using Mat = linalg::Matrix<T, N, N>;
 
-  /// @brief vector type for q
+  /// @brief Coefficient and factor vectors.
   using Vec = linalg::Vector<T, N>;
 
-  /// @brief singleton
+  /// @brief Scalar output space.
   using Singleton = linalg::Matrix<T, 1, 1>;
 
   /**
-   * @brief operator overload
+   * @brief Build a quadratic directly from diagonal and rank-one factors.
    *
-   * x^T P x = x^T L L^T x
+   * The objective is (‖diag(d)x‖² + (uᵀx)²)/2 + qᵀx + r.
+   * This avoids forming P and factoring P/2. Each square has its own
+   * lift, so the conic program has one more auxiliary variable than
+   * the dense overload. Less setup work can mean a larger Newton system.
    *
-   * @param P in S^n_+
-   * @param q in R^n
-   * @param r in R
-   * @param x in R^n (var)
+   * @param d Diagonal factor. Its entries are squared in the Hessian.
+   * @param u Direction of the rank-one term uuᵀ.
+   * @param q Linear coefficients.
+   * @param r Constant offset.
+   * @param x Vector variable, including its affine map.
+   * @return Quadratic expression with Hessian diag(d²) + uuᵀ in x.
+   * @note Both factors may contain signed or zero entries.
+   */
+  template <AtomLike Var>
+  [[nodiscard]] static constexpr auto from_factors(const Vec& d, const Vec& u,
+                                                   const Vec& q, T r,
+                                                   const Var& x) {
+    static_assert(N > 1 && is_var_type_v<Var>);
+    static_assert(
+        std::same_as<dom_space_t<meta_codom_t<atom_meta_t<Var>>>, Space>);
+    const auto scaled = x.scale(linalg::inv_sqrt2_v<T> * d);
+    const auto norm =
+        Norm<NormMeta<Space, Singleton>, decltype(scaled), linalg::L2<Vec>>(
+            scaled);
+    return Sum(Square(norm), Square(x.dot(linalg::inv_sqrt2_v<T> * u)),
+               x.dot(q))
+        .add(r);
+  }
+
+  /**
+   * @brief Factor half the Hessian and square the resulting Euclidean norm.
+   *
+   * 0.5 x^T P x = x^T L L^T x
+   *
+   * @param P Symmetric positive semidefinite Hessian.
+   * @param q Linear coefficients.
+   * @param r Constant offset.
+   * @param x Vector variable, including its affine map.
    *
    * @return 0.5 x^T P x + q^T x + r
    */
@@ -125,11 +160,11 @@ struct QuadForm {
   }
 
   /**
-   * @brief operator overload without constant offset
+   * @brief Build the vector quadratic with zero offset.
    *
-   * @param P in S^n_+
-   * @param q in R^n
-   * @param x in R^n (var)
+   * @param P Symmetric positive semidefinite Hessian.
+   * @param q Linear coefficients.
+   * @param x Vector variable, including its affine map.
    *
    * @return 0.5 x^T P x + q^T x
    */
@@ -142,7 +177,7 @@ struct QuadForm {
 /**
  * @brief make scalar quad form with domain deduced from the scalar affine atom
  *
- * @param p scalar quadratic coefficient
+ * @param p Nonnegative scalar quadratic coefficient.
  * @param q scalar linear coefficient
  * @param r scalar constant offset
  * @param x scalar affine atom
@@ -161,7 +196,7 @@ constexpr auto make_scalar_quad_form(
 /**
  * @brief make scalar quad form without constant offset
  *
- * @param p scalar quadratic coefficient
+ * @param p Nonnegative scalar quadratic coefficient.
  * @param q scalar linear coefficient
  * @param x scalar affine atom
  *
@@ -178,9 +213,9 @@ constexpr auto make_scalar_quad_form(
 /**
  * @brief make quadratic form with domain deduced from the variable atom
  *
- * @param P in S^n_+
- * @param q in R^n
- * @param r in R
+ * @param P Symmetric positive semidefinite Hessian.
+ * @param q Linear coefficients.
+ * @param r Constant offset.
  * @param x decision variable atom
  *
  * @return 0.5 x^T P x + q^T x + r
@@ -200,8 +235,8 @@ constexpr auto make_quad_form(
 /**
  * @brief make quadratic form without constant offset
  *
- * @param P in S^n_+
- * @param q in R^n
+ * @param P Symmetric positive semidefinite Hessian.
+ * @param q Linear coefficients.
  * @param x decision variable atom
  *
  * @return 0.5 x^T P x + q^T x
